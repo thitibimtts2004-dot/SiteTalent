@@ -4,12 +4,12 @@ import type { WorkerKind } from "@/lib/workforce/types";
 import { OpsError, assertProjectAccess } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import { createWorker } from "@/lib/workforce/service";
-import { assessmentEnabled } from "@/lib/assessment/availability";
-import { MAX_PORTRAIT_UPLOAD, type AssessCredential, type ProposalType } from "@/lib/assessment/contracts";
+import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
+import { MAX_PORTRAIT_UPLOAD, MAX_PORTRAIT_BATCH_BYTES, MAX_PROPOSAL_PHOTOS, type AssessCredential, type ProposalType } from "@/lib/assessment/contracts";
 import { sanitizePortrait } from "@/lib/assessment/portrait";
 import {
-  decideProposal, issueAccess, listPending, previewGuest, proposeAdminPhoto, readPortrait, readProposedPortrait,
-  revokeAccess, submitGuest,
+  decideProposal, issueAccess, listPending, previewGuest, previewManagedCode, proposeAdminPhoto, readApprovedGallery, readPortrait, readProposedPortrait,
+  revokeAccess, submitByCode, submitGuest,
 } from "@/lib/assessment/service";
 
 export const runtime = "nodejs";
@@ -73,7 +73,7 @@ async function json(req: Request): Promise<Record<string,unknown>> {
 }
 async function form(req: Request) {
   if (req.headers.get("content-type")?.split(";")[0] !== "multipart/form-data") throw new OpsError(415,"รูปแบบไฟล์ไม่ถูกต้อง");
-  try { return await limited(req,MAX_PORTRAIT_UPLOAD+16_384).formData(); }
+  try { return await limited(req,MAX_PORTRAIT_BATCH_BYTES+16_384).formData(); }
   catch(e) { if(e instanceof OpsError) throw e; throw new OpsError(400,"ไม่สามารถอ่านไฟล์ได้"); }
 }
 // Cheap limits per process. The capability above, not the untrusted proxy key, controls access.
@@ -99,6 +99,19 @@ async function cleanFile(value: FormDataEntryValue | null) {
   try { return await sanitizePortrait(Buffer.from(await value.arrayBuffer())); }
   finally { activeDecodes--; }
 }
+async function cleanBatch(f: FormData) {
+  const files=f.getAll("photo");
+  if (files.length>MAX_PROPOSAL_PHOTOS) throw new OpsError(400,"แนบได้ไม่เกิน 3 รูปต่อครั้ง");
+  if (files.reduce((sum,file)=>sum+(file instanceof File ? file.size : 0),0)>MAX_PORTRAIT_BATCH_BYTES) {
+    throw new OpsError(413,"รูปที่แนบรวมกันต้องไม่เกิน 6 MB");
+  }
+  const result:Buffer[]=[];
+  for (const file of files) {
+    const clean=await cleanFile(file);
+    if (clean) result.push(clean);
+  }
+  return result;
+}
 function parsedScores(form: FormData) {
   try { return JSON.parse(str(form.get("skills")??"{}",1024)); }
   catch { throw new OpsError(400,"คะแนนไม่ถูกต้อง"); }
@@ -109,8 +122,17 @@ export async function GET(req: Request,ctx: Ctx) {
   try {
     const who=await admin(), {action}=await ctx.params, q=new URL(req.url).searchParams;
     if (action==="queue") return out(await listPending(who,str(q.get("projectId"),128),str(q.get("type"),12) as ProposalType));
-    if (action==="portrait") return photo(await readPortrait(who,{kind:kind(q.get("kind")),workerId:str(q.get("workerId"),128)}));
-    if (action==="pending-photo") return photo(await readProposedPortrait(who,str(q.get("id"),128),str(q.get("requestId"),60)));
+    if (action==="gallery" || action==="portrait") {
+      const ref={kind:kind(q.get("kind")),workerId:str(q.get("workerId"),128)};
+      if (action==="gallery") return out(await readApprovedGallery(who,ref));
+      const id=q.has("photoId") ? str(q.get("photoId"),128) : undefined;
+      return photo(await readPortrait(who,ref,undefined,id));
+    }
+    if (action==="pending-photo") {
+      const i=q.get("index")??"0";
+      if (!/^[012]$/.test(i)) throw new OpsError(404,"ไม่พบรูป");
+      return photo(await readProposedPortrait(who,str(q.get("id"),128),str(q.get("requestId"),60),undefined,Number(i)));
+    }
     return out({error:"ไม่พบคำสั่ง"},404);
   } catch(e){ return error(e); }
 }
@@ -123,18 +145,30 @@ export async function POST(req: Request,ctx: Ctx) {
       budget(req);
       return out(await previewGuest(credential(await json(req))));
     }
+    if (action==="pick-by-code" || action==="submit-by-code") {
+      if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
+      budget(req);
+      const actor=await currentActor();
+      if (action==="pick-by-code") {
+        const code=str((await json(req)).code,64);
+        return out({worker:actor ? await previewManagedCode(actor,code) : null});
+      }
+      const f=await form(req), code=str(f.get("code"),64);
+      const result=await submitByCode(code,{skills:parsedScores(f),note:f.get("note"),photos:await cleanBatch(f)},actor);
+      return out(result,202);
+    }
     if (action==="submit") {
       budget(req);
       const f=await form(req), ref=credential(f), hasFile=f.get("photo")!==null;
       // Do not decode untrusted photos until the capability is checked. Submit rechecks atomically.
       if (hasFile) await previewGuest(ref);
-      const result=await submitGuest(ref,{skills:parsedScores(f),note:f.get("note"),photo:await cleanFile(f.get("photo"))});
+      const result=await submitGuest(ref,{skills:parsedScores(f),note:f.get("note"),photos:await cleanBatch(f)});
       return out(result,201);
     }
     const who=await admin();
     if (action==="admin-photo") {
-      const f=await form(req), raw=await cleanFile(f.get("photo"));
-      if (!raw) throw new OpsError(400,"กรุณาเลือกรูป");
+      const f=await form(req), raw=await cleanBatch(f);
+      if (!raw.length) throw new OpsError(400,"กรุณาเลือกรูป");
       return out(await proposeAdminPhoto(who,{kind:kind(f.get("kind")),workerId:str(f.get("workerId"),128)},raw),201);
     }
     if (action==="create-worker-photo") {
@@ -150,7 +184,7 @@ export async function POST(req: Request,ctx: Ctx) {
     const b=await json(req);
     if (action==="decide") {
       if (b.decision!=="APPROVE" && b.decision!=="REJECT") throw new OpsError(400,"คำตัดสินไม่ถูกต้อง");
-      return out(await decideProposal(who,{id:str(b.id,128),requestId:str(b.requestId,60),decision:b.decision,skills:b.skills,note:b.note}));
+      return out(await decideProposal(who,{id:str(b.id,128),requestId:str(b.requestId,60),decision:b.decision,skills:b.skills,note:b.note,keepPhotoIds:b.keepPhotoIds,coverPhotoId:b.coverPhotoId}));
     }
     const ref={kind:kind(b.kind),workerId:str(b.workerId,128)};
     if (action==="issue") return out(await issueAccess(who,ref),201);

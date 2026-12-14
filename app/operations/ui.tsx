@@ -44,19 +44,19 @@ function required(form: HTMLFormElement) { return Object.fromEntries(new FormDat
 function Field({ label, children }: { label:string; children:ReactNode }) {
   return <label className="block text-sm font-medium text-slate-800">{label}{children}</label>;
 }
-function Sheet({ title, close, children }: {title:string;close:()=>void;children:ReactNode}) {
+function Sheet({ title, close, children, wide = false }: {title:string;close:()=>void;children:ReactNode;wide?:boolean}) {
   const id=useId(), dialog=useRef<HTMLDialogElement>(null);
   useEffect(() => { const node=dialog.current; node?.showModal(); return () => node?.close(); }, []);
   return <dialog ref={dialog} aria-labelledby={id} onCancel={(e)=>{e.preventDefault();close();}}
-    className="m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-xl overflow-auto rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6">
+    className={`m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] overflow-auto rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl backdrop:bg-slate-950/45 sm:p-6 ${wide?"fixed inset-0 max-w-4xl":"max-w-xl"}`}>
     <header className="mb-4 flex items-center justify-between gap-2">
-      <h2 id={id} className="text-lg font-semibold">{title}</h2>
+      <h2 id={id} className="min-w-0 break-words text-lg font-semibold">{title}</h2>
       <button className={secondary} onClick={close} type="button">ปิด</button>
     </header>{children}
   </dialog>;
 }
 
-export default function Operations({ projects, managed, assessmentTools }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; assessmentTools:boolean }) {
+export default function Operations({ projects, managed, assessmentTools, codeOnlyAssessment }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; assessmentTools:boolean; codeOnlyAssessment:boolean }) {
   const [projectId,setProjectId]=useState(managed[0]?.id ?? "");
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
@@ -393,7 +393,7 @@ export default function Operations({ projects, managed, assessmentTools }: { pro
                 <div className="flex flex-wrap gap-2">
                   <button className={secondary} onClick={()=>open("SKILL",w)}>{active&&!pending?"ดูและประเมินทักษะ":"ดูทักษะ"}</button>
                   <button className={secondary} onClick={()=>open("HISTORY",w)}>ประวัติ</button>
-                  {assessmentTools&&<button className={secondary} onClick={()=>open("ASSESS_TOOLS",w)}>{w.hasPortrait?"ดูรูปและรหัสเสนอ":"รูปและรหัสเสนอ"}</button>}
+                  {assessmentTools&&<button className={secondary} onClick={()=>open("ASSESS_TOOLS",w)}>{codeOnlyAssessment?"รูปแรงงาน":w.hasPortrait?"ดูรูปและรหัสเสนอ":"รูปและรหัสเสนอ"}</button>}
                   {active&&!pending&&<>
                     <button className={secondary} onClick={()=>open("EDIT",w)}>แก้ไข</button>
                     <button className={secondary} onClick={()=>open("TRANSFER",w)}>โอนย้าย</button>
@@ -407,14 +407,14 @@ export default function Operations({ projects, managed, assessmentTools }: { pro
         </>}
         </div>)}
       </section>
-      {dialog&&<Sheet close={()=>{if(!busy){setDialog(null);setAddPortrait(null);setError("");}}} title={({
+      {dialog&&<Sheet wide={dialog.mode==="QUEUE"||dialog.mode==="ASSESS_TOOLS"} close={()=>{if(!busy){setDialog(null);setAddPortrait(null);setError("");}}} title={({
         ADD:"เพิ่มแรงงานรายคน",EDIT:"แก้ไขรายชื่อ",ARCHIVE:"ยืนยันเก็บเข้าประวัติ",TRANSFER:"สร้างใบงานโอนย้าย",
         SKILL:"ทักษะปัจจุบันและการประเมิน",HISTORY:"ประวัติรายการ",
         ASSESS_TOOLS:"รูปและรหัสเสนอประเมิน",QUEUE:"ตรวจข้อเสนอประเมิน · "+name(projectId),
       })[dialog.mode]}>
         {error&&<p role="alert" className="mb-3 whitespace-pre-line rounded bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
         {dialog.worker&&<p className="mb-3 break-words font-semibold">{dialog.worker.code} · {dialog.worker.name}</p>}
-        {dialog.mode==="ASSESS_TOOLS"&&dialog.worker?<WorkerAssessmentTools worker={dialog.worker}/>:dialog.mode==="QUEUE"?<AssessmentQueue key={projectId} projectId={projectId} onChanged={refresh}/>:dialog.mode==="HISTORY"?<div className="space-y-2">
+        {dialog.mode==="ASSESS_TOOLS"&&dialog.worker?<WorkerAssessmentTools worker={dialog.worker} codeOnly={codeOnlyAssessment}/>:dialog.mode==="QUEUE"?<AssessmentQueue key={projectId} projectId={projectId} onChanged={refresh}/>:dialog.mode==="HISTORY"?<div className="space-y-2">
           {!historyLoaded?<p>กำลังโหลดประวัติ…</p>:history.length===0?<p>ยังไม่มีประวัติ</p>:
             history.map(h=><article className="rounded border border-slate-200 p-2 text-sm" key={h.id}>
               <p className="font-medium">{({CREATE:"เพิ่มทะเบียน",EDIT:"แก้ไข",ARCHIVE:"เก็บถาวร",ASSESS:"ประเมินทักษะ",PHOTO_APPROVE:"อนุมัติรูปแรงงาน",PROPOSAL_REJECT:"ไม่รับข้อเสนอประเมิน",TRANSFER_REQUEST:"ขอโอน",TRANSFER_ACCEPT:"ส่งออกจากไซต์",TRANSFER_RECEIVE:"รับเข้าไซต์",TRANSFER_REJECT:"ไม่รับโอน",TRANSFER_CANCEL:"ยกเลิกโอน"})[h.action]}</p>

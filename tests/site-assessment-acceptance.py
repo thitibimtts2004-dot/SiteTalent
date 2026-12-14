@@ -79,6 +79,14 @@ def browser(a,b,w,c):
         guest_context=br.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
         for context in (admin_context,guest_context):
             context.route("**/*",lambda r:r.continue_() if r.request.url.startswith(BASE+"/") else r.abort())
+        desktop_guest=br.new_context(viewport={"width":1440,"height":900})
+        desktop_guest.route("**/*",lambda r:r.continue_() if r.request.url.startswith(BASE+"/") else r.abort())
+        pgdesk=desktop_guest.new_page()
+        pgdesk.goto(BASE+"/assess",wait_until="domcontentloaded")
+        expect(pgdesk.get_by_label("รหัสจากผู้ดูแลไซต์",exact=True)).to_be_visible()
+        assert pgdesk.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        expect(pgdesk.get_by_text("รหัสนี้คนละตัวกับรหัสแรงงาน",exact=False)).to_be_visible()
+        pgdesk.screenshot(path=EVIDENCE/"R5-desktop-entry.png")
         pa=admin_context.new_page(); pg=guest_context.new_page()
         errors=[]
         for page in (pa,pg):page.on("pageerror",lambda error:errors.append(str(error)))
@@ -97,7 +105,7 @@ def browser(a,b,w,c):
         expect(pg.get_by_role("heading",name="เสนอประเมินทักษะแรงงาน")).to_be_visible()
         assert pg.url.endswith("/assess") and not guest_context.cookies()
         pg.get_by_label("รหัสแรงงาน",exact=True).fill(COMP)
-        pg.get_by_label("รหัสเสนอครั้งเดียว",exact=True).fill(token)
+        pg.get_by_label("รหัสจากผู้ดูแลไซต์",exact=True).fill(token)
         pg.get_by_role("button",name="ยืนยันรหัสแรงงาน").tap()
         expect(pg.get_by_role("heading",name="โครงการ: โครงการจำลอง A")).to_be_visible()
         expect(pg.get_by_role("combobox",name="งานปูน",exact=True)).to_be_visible()
@@ -105,10 +113,21 @@ def browser(a,b,w,c):
         for width in (320,390):
             pg.set_viewport_size({"width":width,"height":844})
             assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth"),width
-        pg.screenshot(path=EVIDENCE/"R4-project-verified.png")
+        expect(pg.get_by_role("link",name="ไปที่แนบรูป",exact=True)).to_be_visible()
+        pg.get_by_role("link",name="ไปที่แนบรูป",exact=True).tap()
+        expect(pg.get_by_role("heading",name="เสนอรูปแรงงาน (ไม่บังคับ)")).to_be_in_viewport()
+        pg.screenshot(path=EVIDENCE/"R5-mobile-photo-shortcut.png")
+        pgdesk.get_by_label("รหัสแรงงาน",exact=True).fill(COMP)
+        pgdesk.get_by_label("รหัสจากผู้ดูแลไซต์",exact=True).fill(token)
+        pgdesk.get_by_role("button",name="ยืนยันรหัสแรงงาน",exact=True).click()
+        expect(pgdesk.get_by_role("heading",name="โครงการ: โครงการจำลอง A")).to_be_visible()
+        assert pgdesk.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        pgdesk.screenshot(path=EVIDENCE/"R5-desktop-proposal.png")
         pg.get_by_role("combobox",name="งานปูน",exact=True).select_option("0")
         pg.get_by_role("combobox",name="งานสี",exact=True).select_option("2")
         take_file(pg,pg.get_by_role("button",name="เลือกรูป",exact=True),sample,"synthetic-r4.png")
+        expect(pg.get_by_role("button",name="ส่งให้ผู้ดูแลตรวจ")).to_be_in_viewport()
+        expect(pgdesk.get_by_role("button",name="ส่งให้ผู้ดูแลตรวจ")).to_be_in_viewport()
         pg.get_by_role("button",name="ส่งให้ผู้ดูแลตรวจ").tap()
         expect(pg.get_by_role("heading",name="ส่งข้อเสนอแล้ว")).to_be_visible()
         expect(pg.get_by_text("คะแนนทักษะ: รอผู้ดูแลอนุมัติ")).to_be_visible()
@@ -120,9 +139,11 @@ def browser(a,b,w,c):
         get(anon,"pending-photo",imgref,401);get(b,"pending-photo",imgref,404);get(a,"portrait",ref(w),404)
         assert qa.workers(a)[0]["skills"]["s01"] is None
         pa.get_by_role("button",name="ตรวจข้อเสนอประเมิน").click()
-        expect(dlg.get_by_text("ก่อนเสนอ: รอประเมิน · เสนอ: 0 · ทำไม่ได้",exact=True)).to_be_visible()
+        score_row=dlg.get_by_role("listitem").filter(has_text="งานปูน")
+        expect(score_row.get_by_text("ก่อนเสนอ",exact=True)).to_be_visible()
+        expect(score_row.get_by_text("0 · ทำไม่ได้",exact=True).first).to_be_visible()
         dlg.get_by_role("combobox",name="งานสี",exact=False).select_option("1")
-        dlg.screenshot(path=EVIDENCE/"R4-admin-skill-queue.png")
+        dlg.screenshot(path=EVIDENCE/"R5-admin-score-review.png")
         dlg.get_by_role("button",name="อนุมัติคะแนนที่เลือก").click()
         expect(dlg.get_by_text("บันทึกผลตรวจแล้ว")).to_be_visible()
         assert qa.workers(a)[0]["skills"]["s01"]==0 and qa.workers(a)[0]["skills"]["s02"]==1
@@ -145,6 +166,32 @@ def browser(a,b,w,c):
         card.get_by_role("button",name="ดูรูปและรหัสเสนอ").click()
         dlg.get_by_role("button",name="เปิดรูปปัจจุบัน").click()
         expect(dlg.get_by_role("img",name="รูปปัจจุบันของแรงงาน")).to_be_visible()
+
+        # Attach a replacement from the actual administrator file picker, not the guest form or a direct upload API.
+        take_file(pa,dlg.get_by_role("button",name="เลือกรูปจากเครื่อง"),alt,"admin-replacement.png")
+        expect(dlg.get_by_role("img",name="ตัวอย่างไฟล์แนบจากเครื่อง")).to_be_visible()
+        assert queue(a,"PHOTO")==[]  # local preview never uploads.
+        dlg.screenshot(path=EVIDENCE/"R5-admin-attach.png")
+        dlg.get_by_role("button",name="ส่งรูปเข้าคิวตรวจ").click()
+        expect(dlg.get_by_text("ส่งรูปเข้าคิวแล้ว",exact=False)).to_be_visible()
+        assert get(a,"portrait",ref(w)).content==img.content
+        dlg.get_by_role("button",name="ปิด",exact=True).click()
+        pa.get_by_role("button",name="ตรวจข้อเสนอประเมิน").click()
+        dlg.get_by_role("button",name="คิวรูปแรงงาน").click()
+        expect(dlg.get_by_role("button",name="อนุมัติรูปนี้")).to_be_disabled()
+        dlg.get_by_role("button",name="เปิดรูปปัจจุบันเพื่อเทียบ",exact=True).click()
+        dlg.get_by_role("button",name="เปิดรูปที่เสนอ",exact=True).click()
+        expect(dlg.get_by_role("img",name="รูปปัจจุบันเพื่อเปรียบเทียบ")).to_be_visible()
+        expect(dlg.get_by_role("img",name="รูปใหม่ที่อยู่ระหว่างตรวจ")).to_be_visible()
+        expect(dlg.get_by_role("button",name="อนุมัติรูปนี้")).to_be_enabled()
+        assert dlg.get_by_role("img",name="รูปปัจจุบันเพื่อเปรียบเทียบ").evaluate("async el=>{await el.decode();return el.naturalWidth>0}")
+        old_image=dlg.get_by_role("img",name="รูปปัจจุบันเพื่อเปรียบเทียบ").bounding_box()
+        new_image=dlg.get_by_role("img",name="รูปใหม่ที่อยู่ระหว่างตรวจ").bounding_box()
+        assert old_image["x"]<new_image["x"] and abs(old_image["y"]-new_image["y"])<15
+        dlg.screenshot(path=EVIDENCE/"R5-admin-photo-compare.png")
+        dlg.get_by_role("button",name="ไม่รับรูป",exact=True).click()
+        expect(dlg.get_by_text("บันทึกผลตรวจแล้ว")).to_be_visible()
+        assert get(a,"portrait",ref(w)).content==img.content
         dlg.get_by_role("button",name="ปิด",exact=True).click()
 
         # Contractor path: guest submits score only, administrator uploads a photo separately and rejects it.
@@ -152,7 +199,7 @@ def browser(a,b,w,c):
         pg.goto(BASE+"/assess",wait_until="domcontentloaded")
         pg.get_by_label("ประเภทแรงงาน").select_option("CONTRACTOR")
         pg.get_by_label("รหัสแรงงาน",exact=True).fill(CONT)
-        pg.get_by_label("รหัสเสนอครั้งเดียว",exact=True).fill(contractor_token)
+        pg.get_by_label("รหัสจากผู้ดูแลไซต์",exact=True).fill(contractor_token)
         pg.get_by_role("button",name="ยืนยันรหัสแรงงาน").tap()
         pg.get_by_role("combobox",name="งานปูน",exact=True).select_option("2")
         pg.get_by_role("button",name="ส่งให้ผู้ดูแลตรวจ").tap()
@@ -198,7 +245,7 @@ def browser(a,b,w,c):
         assert not queue(b,"PHOTO","site-b") and not queue(b,"SKILLS","site-b")
         assert not errors,errors
         br.close()
-    print("PASS R4: guest browser 320/390px company + contractor; independent score/photo approvals; admin attach/reject; access boundaries and no public photo",flush=True)
+    print("PASS R5: guest 320/390px and 1440px, code wording, mobile photo shortcut, independent review, administrator attachment and side-by-side photo comparison, rejection preserves prior photo, transfer and access boundaries",flush=True)
 
 if __name__=="__main__":
     assert os.environ.get("SITETALENT_OPS_TEST_MODE")=="memory" and BASE.startswith("http://127.0.0.1:")

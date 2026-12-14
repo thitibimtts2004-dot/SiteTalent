@@ -5,7 +5,7 @@ import { OpsError, type OpsActor } from "../ops-contract";
 import { createMemoryOpsStore } from "../ops-db";
 import { archiveWorker, createTransfer, createWorker, decideTransfer, getHistory, listRoster, saveAssessment } from "../workforce/service";
 import { sanitizePortrait } from "./portrait";
-import { decideProposal, issueAccess, listPending, previewGuest, proposeAdminPhoto, readPortrait, readProposedPortrait, revokeAccess, submitGuest } from "./service";
+import { decideProposal, issueAccess, listPending, previewGuest, previewManagedCode, proposeAdminPhoto, readApprovedGallery, readPortrait, readProposedPortrait, revokeAccess, submitByCode, submitGuest } from "./service";
 
 const team=(id:string):OpsActor=>({id,email:id+"@example.invalid",displayName:id,role:"SITE_ADMIN",projectIds:[id]});
 const a=team("A"), b=team("B");
@@ -158,4 +158,110 @@ test("register with portrait is atomic, project scoped and cannot overwrite an e
   assert.deepEqual(await readProposedPortrait(a,pending.id,pending.requestId,db),image);
   await decideProposal(a,{...pending,decision:"APPROVE"},db);
   assert.deepEqual(await readPortrait(a,ref,db),image);
+});
+
+test("admin-only code lookup stays in site; anonymous intake is blind and never overwrites either queue",async()=>{
+  const {db}=await fixture();
+  const worker=await createWorker(b,{code:"QA-R6-CT",name:"Synthetic B",position:"QA",kind:"CONTRACTOR",contractor:"QA",projectId:"B"},db);
+  const unknown=await submitByCode("MISSING",{skills:{s01:1}},null,db);
+  assert.deepEqual(await submitByCode("QA-001",{skills:{s01:1}},null,db),unknown); // ambiguous across categories
+  assert.equal((await listPending(a,"A","SKILLS",db)).length,0);
+  assert.equal(await previewManagedCode(a,worker.code,db),null);
+  assert.deepEqual(await previewManagedCode(b,worker.code.toLowerCase(),db),{
+    kind:"CONTRACTOR",workerId:worker.id,workerName:worker.name,projectName:"B",companyName:"QA",hasPortrait:false,
+  });
+  const sample=await picture("#782112");
+  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:0},photos:[sample,sample,sample]},a,db),unknown);
+  assert.equal((await listPending(b,"B","SKILLS",db)).length,0);
+  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:0},photos:[sample,sample,sample]},null,db),unknown);
+  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:2}},null,db),unknown); // pending conflict
+  const [score]=await listPending(b,"B","SKILLS",db), [photo]=await listPending(b,"B","PHOTO",db);
+  assert.equal(score.skills?.s01,0);assert.equal(score.unverified,true);
+  assert.equal(photo.photoCount,3);assert.equal(photo.unverified,true);
+  await assert.rejects(readProposedPortrait(a,photo.id,photo.requestId,db,2),status(404));
+  assert.deepEqual(await readProposedPortrait(b,photo.id,photo.requestId,db,2),sample);
+  await assert.rejects(readProposedPortrait(b,photo.id,photo.requestId,db,3),status(404));
+  await decideProposal(b,{...photo,decision:"APPROVE"},db);
+  assert.equal((await readApprovedGallery(b,{kind:worker.kind,workerId:worker.id},db)).ids.length,3);
+  assert.equal((await db.get<typeof worker>("contractorWorkforce",worker.id))?.skills.s01,null);
+  assert.equal((await listPending(b,"B","SKILLS",db)).length,1);
+  await decideProposal(b,{...score,decision:"REJECT"},db);
+  for (let i=0;i<2;i++) {
+    await submitByCode(worker.code,{skills:{s01:1}},null,db);
+    const [next]=await listPending(b,"B","SKILLS",db);
+    await decideProposal(b,{...next,decision:"REJECT"},db);
+  }
+  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:2}},null,db),unknown);
+  assert.equal((await listPending(b,"B","SKILLS",db)).length,0);
+});
+
+test("lazy migration and hard ten-photo limit; explicit admin choice deletes only discarded bytes",async()=>{
+  const {db,w,ref}=await fixture();
+  const original=await picture("#662211"), fresh=await picture("#125abb");
+  // Seed the exact legacy schema, not a pre-migrated album.
+  await db.run(async tx=>{
+    tx.set("companyWorkforce",w.id,{...w,hasPortrait:true,portraitVersion:"legacy-1"});
+    tx.set("workforcePortraits",w.kind+"-"+w.id,{jpeg:original.toString("base64")});
+  });
+  assert.deepEqual(await readPortrait(a,ref,db),original);
+  await assert.rejects(proposeAdminPhoto(a,ref,[fresh,fresh,fresh,fresh],db),status(400));
+  for(let batch=0;batch<3;batch++){
+    await proposeAdminPhoto(a,ref,[fresh,fresh,fresh],db);
+    const [p]=await listPending(a,"A","PHOTO",db);
+    await decideProposal(a,{...p,decision:"APPROVE"},db);
+  }
+  const full=await readApprovedGallery(a,ref,db);
+  assert.equal(full.ids.length,10);assert.equal(full.coverId,"legacy-1");
+  assert.deepEqual(await readPortrait(a,ref,db),original);
+  await proposeAdminPhoto(a,ref,[fresh,fresh,fresh],db);
+  const [p]=await listPending(a,"A","PHOTO",db);
+  await assert.rejects(decideProposal(a,{...p,decision:"APPROVE"},db),status(409));
+  await assert.rejects(decideProposal(a,{...p,decision:"APPROVE",keepPhotoIds:[...full.ids,p.requestId]},db),status(400));
+  await assert.rejects(decideProposal(a,{...p,decision:"APPROVE",keepPhotoIds:["unrelated",p.requestId]},db),status(400));
+  await assert.rejects(decideProposal(a,{...p,decision:"APPROVE",keepPhotoIds:[p.requestId,p.requestId]},db),status(400));
+  await assert.rejects(decideProposal(a,{...p,decision:"APPROVE",keepPhotoIds:[p.requestId],coverPhotoId:"legacy-1"},db),status(400));
+  assert.deepEqual(await readApprovedGallery(a,ref,db),full);
+  await assert.rejects(readApprovedGallery(b,ref,db),status(404));
+  await assert.rejects(decideProposal(b,{...p,decision:"APPROVE",keepPhotoIds:[p.requestId]},db),status(404));
+  const kept=[...full.ids.slice(1),p.requestId];
+  await decideProposal(a,{...p,decision:"APPROVE",keepPhotoIds:kept,coverPhotoId:p.requestId},db);
+  assert.deepEqual(await readApprovedGallery(a,ref,db),{ids:kept,coverId:p.requestId});
+  assert.deepEqual(await readPortrait(a,ref,db),fresh);
+  await assert.rejects(readPortrait(a,ref,db,"legacy-1"),status(404));
+  assert.equal(await db.get("workforcePortraitImages",w.kind+"-"+w.id+"-legacy-1"),null);
+  assert.equal(await db.get("workforcePortraitImages",w.kind+"-"+w.id+"-"+p.requestId+"-2"),null);
+  assert.deepEqual(await db.get("workforceAssessmentPendingPhotos",p.id),{cleared:true});
+  assert.equal((await db.list("workforcePortraitImages")).length,10);
+  const t=await createTransfer(a,{...ref,destinationProjectId:"B",reason:"QA"},db);
+  await decideTransfer(b,{transferId:t.id,decision:"ACCEPT"},db);
+  await assert.rejects(readApprovedGallery(a,ref,db),status(404));
+  assert.deepEqual(await readApprovedGallery(b,ref,db),{ids:kept,coverId:p.requestId});
+});
+
+test("queue affiliation snapshots avoid new reads and never backfill a legacy row from another site",async()=>{
+  const {db,w,contractor,input}=await fixture();
+  await submitGuest(input,{skills:{s01:0}},db);
+  await proposeAdminPhoto(a,{kind:contractor.kind,workerId:contractor.id},await picture("#334477"),db);
+  const tracked = { ...db, get: async <T>(bucket: string, id: string) => {
+    assert.fail("unexpected snapshot read: "+bucket+":"+id);
+    return db.get<T>(bucket,id);
+  }};
+  const [score]=await listPending(a,"A","SKILLS",tracked);
+  const [photo]=await listPending(a,"A","PHOTO",tracked);
+  assert.equal(score.companyName,process.env.SITETALENT_COMPANY_NAME?.trim()||"บริษัท ที.ที.เอส. เอ็นจิเนียริ่ง (2004) จำกัด");
+  assert.equal(photo.companyName,"บริษัททดสอบ");
+  await assert.rejects(listPending(b,"A","PHOTO",tracked),status(403));
+  const {companyName: _omit, ...legacy}=photo;
+  await db.run(async tx=>tx.set("workforceAssessmentQueue",legacy.id,legacy));
+  const counted={ ...db, get: async <T>(bucket:string,id:string) => {reads++;return db.get<T>(bucket,id);} };
+  let reads=0;
+  assert.equal((await listPending(a,"A","PHOTO",counted))[0].companyName,"บริษัททดสอบ");
+  assert.equal(reads,1);
+  assert.equal((await db.get<typeof legacy & {companyName?:string}>("workforceAssessmentQueue",legacy.id))?.companyName,undefined);
+  // Simulate historical inconsistent data; the normal transfer flow blocks
+  // pending photo proposals and is separately tested above.
+  await db.run(async tx=>tx.set("contractorWorkforce",contractor.id,{...contractor,projectId:"B",assignmentGeneration:1}));
+  assert.equal((await listPending(a,"A","PHOTO",db))[0].companyName,null);
+  assert.equal((await listPending(b,"B","PHOTO",db)).length,0);
+  assert.notEqual(w.kind,contractor.kind);
 });
