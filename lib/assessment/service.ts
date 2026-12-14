@@ -5,12 +5,13 @@ import { SKILL_IDS } from "../skills";
 import { normalizeWorkerCode, recordWorkerEvent, workforceBucket } from "../workforce/service";
 import type { Worker, WorkerKind, WorkerRef } from "../workforce/types";
 import { ASSESSMENT_PROPOSALS as PROPOSALS } from "./queue-key";
-import { STAGED_PHOTOS, assessmentCandidate as candidate, encodePortrait, writePhotoProposal, type EncodedPhoto } from "./photo-stage";
-import { PROPOSAL_PAGE_SIZE, type AssessCredential, type Proposal, type ProposeResult, type ScorePatch } from "./contracts";
+import { STAGED_PHOTOS, assessmentCandidate as candidate, encodePortrait, writePhotoProposal, workerCompanyName, type StagedPhotoBatch, stagedPhotos } from "./photo-stage";
+import { approveGallery, galleryImage, loadGallery } from "./gallery";
+import { MAX_PROPOSAL_PHOTOS, PROPOSAL_PAGE_SIZE, type WorkerPhotoPreview, type AssessCredential, type Proposal, type ProposeResult, type ScorePatch } from "./contracts";
 
 const GRANTS = "workforceAssessmentGrants";
 
-const PHOTOS = "workforcePortraits";
+const INTAKE_QUOTA = "workforceCodeIntakeQuota";
 const EXPIRY_MS = 24 * 60 * 60 * 1000;
 type Access = { digest: string; expires: number; projectId: string; generation: number; consumed: boolean };
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -88,35 +89,89 @@ async function ensureSlot(tx: OpsTransaction, p: Proposal) {
     throw new OpsError(409, p.type === "PHOTO" ? "รูปกำลังรอผู้ดูแลตรวจ กรุณารอผลก่อนส่งรูปใหม่" : "คะแนนกำลังรอผู้ดูแลตรวจ กรุณารอผลก่อนเสนอใหม่");
   }
 }
-export async function submitGuest(
-  input: AssessCredential, change: { skills?: unknown; photo?: Buffer; note?: unknown }, db = opsStore(),
-): Promise<ProposeResult> {
+type Change = { skills?: unknown; photo?: Buffer; photos?: Buffer[]; note?: unknown };
+function changeSet(change: Change) {
   const scores = scorePatch(change.skills ?? {}), entries = Object.entries(scores);
   const note = text(change.note);
-  const photo = change.photo ? encodePortrait(change.photo) : null;
-  if (!entries.length && !photo) throw new OpsError(400,"เลือกทักษะหรือแนบรูปอย่างน้อยหนึ่งรายการ");
+  const photos = change.photos ?? (change.photo ? [change.photo] : []);
+  if (photos.length > MAX_PROPOSAL_PHOTOS) throw new OpsError(400,"แนบได้ไม่เกิน 3 รูปต่อครั้ง");
+  if (!entries.length && !photos.length) throw new OpsError(400,"เลือกทักษะหรือแนบรูปอย่างน้อยหนึ่งรายการ");
+  return { scores, entries, note, images: photos.map(encodePortrait) };
+}
+function makeProposals(w: Worker, change: ReturnType<typeof changeSet>, unverified = false) {
+  const { entries, scores, note, images } = change;
+  const source = unverified ? {unverified:true} : {};
+  const score = entries.length ? {
+    ...candidate(w,"SKILLS","GUEST",note), ...source, skills: scores,
+    beforeSkills: Object.fromEntries(entries.map(([id])=>[id,w.skills[id]??null])),
+  } : null;
+  const picture = images.length ? {
+    ...candidate(w,"PHOTO","GUEST",""), ...source, portraitVersion: w.portraitVersion ?? "", photoCount:images.length,
+  } : null;
+  return {score,picture};
+}
+export async function submitGuest(input: AssessCredential, change: Change, db = opsStore()): Promise<ProposeResult> {
+  const prepared = changeSet(change);
   return db.run(async tx => {
     const { w, grant, grantId } = await guest(tx,input);
-    const score = entries.length ? {
-      ...candidate(w,"SKILLS","GUEST",note), skills: scores,
-      beforeSkills: Object.fromEntries(entries.map(([id])=>[id,w.skills[id]??null])),
-    } : null;
-    const picture = photo ? { ...candidate(w,"PHOTO","GUEST",""), portraitVersion: w.portraitVersion ?? "" } : null;
+    const {score,picture} = makeProposals(w,prepared);
     for (const p of [score,picture]) if (p) await ensureSlot(tx,p);
     tx.set(GRANTS,grantId,{...grant,consumed:true});
     if (score) tx.set(PROPOSALS,score.id,score);
-    if (picture && photo) writePhotoProposal(tx,picture,photo);
+    if (picture) writePhotoProposal(tx,picture,{images:prepared.images});
     return { skills: !!score, photo: !!picture };
   });
 }
-export async function proposeAdminPhoto(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, raw: Buffer, db = opsStore()) {
-  const photo = encodePortrait(raw);
+async function codeMatches(db: OpsReader, code: string) {
+  const id = sha(normalizeWorkerCode(code));
+  const rows = await Promise.all((["COMPANY","CONTRACTOR"] as const).map(kind=>db.get<Worker>(workforceBucket(kind),id)));
+  return rows.filter((w):w is Worker=>!!w&&current(w));
+}
+export async function previewManagedCode(actor: OpsActor, code: string, db = opsStore()): Promise<WorkerPhotoPreview | null> {
+  return db.run(async tx=>{
+    const matches=(await codeMatches(tx,code)).filter(w=>canAccessProject(actor,w.projectId));
+    if (matches.length!==1) return null;
+    const w=matches[0], project=await tx.get<OpsProject>("projects",w.projectId);
+    if (!project?.active) return null;
+    const companyName = workerCompanyName(w);
+    return {kind:w.kind,workerId:w.id,projectName:project.name,workerName:w.name,companyName,hasPortrait:!!w.hasPortrait};
+  });
+}
+/** Write-only intake. Never return a match, conflict, queue status or worker metadata. */
+export async function submitByCode(code: string, change: Change, actor: OpsActor | null, db = opsStore()) {
+  const prepared=changeSet(change);
+  await db.run(async tx=>{
+    const matches=await codeMatches(tx,code);
+    // Do not route a signed-in assessor to another site's workers. Public submissions
+    // with an ambiguous code are not attached to either worker.
+    const eligible=actor ? matches.filter(w=>canAccessProject(actor,w.projectId)) : matches;
+    if (eligible.length!==1) return;
+    const w=eligible[0];
+    if (!await activeProject(tx,w.projectId)) return;
+    const {score,picture}=makeProposals(w,prepared,!actor);
+    const day=iso().slice(0,10);
+    const quota = await tx.get<{day:string; count:number}>(INTAKE_QUOTA,personKey(w));
+    const count=quota?.day===day ? quota.count : 0;
+    if (count >= 3) return;
+    // Refuse a conflicting batch; don't replace a proposal already in the queue.
+    try { for (const p of [score,picture]) if (p) await ensureSlot(tx,p); }
+    catch(e) { if(e instanceof OpsError && e.status===409)return; throw e; }
+    tx.set(INTAKE_QUOTA,personKey(w),{day,count:count+1});
+    if(score)tx.set(PROPOSALS,score.id,score);
+    if(picture)writePhotoProposal(tx,picture,{images:prepared.images});
+  });
+  return { received:true as const };
+}
+export async function proposeAdminPhoto(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, raw: Buffer | Buffer[], db = opsStore()) {
+  const files=Array.isArray(raw) ? raw : [raw];
+  if (!files.length || files.length>MAX_PROPOSAL_PHOTOS) throw new OpsError(400,"แนบได้ 1–3 รูปต่อครั้ง");
+  const images=files.map(encodePortrait);
   return db.run(async tx => {
     const w = await managed(tx,actor,ref);
     if (!current(w) || !await activeProject(tx,w.projectId)) throw stale();
-    const p = { ...candidate(w,"PHOTO","ADMIN",""), portraitVersion:w.portraitVersion??"" };
+    const p = { ...candidate(w,"PHOTO","ADMIN",""), portraitVersion:w.portraitVersion??"",photoCount:images.length };
     await ensureSlot(tx,p);
-    writePhotoProposal(tx,p,photo);
+    writePhotoProposal(tx,p,{images});
     return { pending:true };
   });
 }
@@ -124,7 +179,24 @@ export async function listPending(actor: OpsActor, projectId: string, type: Prop
   assertProjectAccess(actor,safeId(projectId));
   if (type !== "SKILLS" && type !== "PHOTO") throw new OpsError(400,"ประเภทคิวไม่ถูกต้อง");
   const rows = await db.list<Proposal>(PROPOSALS,{projectId,type,status:"PENDING"},PROPOSAL_PAGE_SIZE);
-  return rows.sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+  // Keep submission-time affiliation on new records. For older proposals
+  // only, read at most one worker per distinct kind/ID in this bounded page.
+  // Never look up or expose a different project's current affiliation.
+  const legacy = new Map<string, Promise<Worker | null>>();
+  const enriched = await Promise.all(rows.map(async p => {
+    if (p.companyName !== undefined) return p;
+    const key = personKey({ kind: p.kind, id: p.workerId });
+    let pending = legacy.get(key);
+    if (!pending) {
+      pending = db.get<Worker>(workforceBucket(p.kind), p.workerId);
+      legacy.set(key, pending);
+    }
+    const w = await pending;
+    const companyName = w && w.projectId === projectId && generation(w) === p.generation && current(w)
+      ? workerCompanyName(w) : null;
+    return { ...p, companyName };
+  }));
+  return enriched.sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
 }
 async function reviewItem(db: OpsReader, actor: OpsActor, id: string, requestId: string) {
   const p = await db.get<Proposal>(PROPOSALS,safeId(id));
@@ -133,7 +205,7 @@ async function reviewItem(db: OpsReader, actor: OpsActor, id: string, requestId:
   return p;
 }
 export async function decideProposal(actor: OpsActor, input: {
-  id: string; requestId: string; decision: "APPROVE" | "REJECT"; skills?: unknown; note?: unknown;
+  id: string; requestId: string; decision: "APPROVE" | "REJECT"; skills?: unknown; note?: unknown; keepPhotoIds?: unknown; coverPhotoId?: unknown;
 }, db = opsStore()) {
   if (input.decision !== "APPROVE" && input.decision !== "REJECT") throw new OpsError(400, "คำตัดสินไม่ถูกต้อง");
   const note = text(input.note);
@@ -156,12 +228,11 @@ export async function decideProposal(actor: OpsActor, input: {
         result.appliedSkills = values;
       } else {
         if ((w.portraitVersion??"") !== p.portraitVersion) throw stale();
-        const b = await tx.get<EncodedPhoto>(STAGED_PHOTOS,p.id);
-        if (!b?.jpeg) throw stale();
+        const batch = await tx.get<StagedPhotoBatch>(STAGED_PHOTOS,p.id);
+        const retained = await approveGallery(tx,w,p.requestId,batch,input.keepPhotoIds,input.coverPhotoId);
         const updated = {...w,hasPortrait:true,portraitVersion:p.requestId,revision:w.revision+1,updatedAt:at};
-        tx.set(PHOTOS,personKey(w),b);
         tx.set(workforceBucket(w.kind),w.id,updated);
-        recordWorkerEvent(tx,actor,updated,"PHOTO_APPROVE",at,{note,source:p.source,requestId:p.requestId});
+        recordWorkerEvent(tx,actor,updated,"PHOTO_APPROVE",at,{note,source:p.source,requestId:p.requestId,photosKept:retained.ids.length,newPhotos:retained.keptNew,removedPhotos:retained.removed});
       }
     } else if (w && sameAssignment) {
       recordWorkerEvent(tx,actor,w,"PROPOSAL_REJECT",at,{note,type:p.type,requestId:p.requestId});
@@ -171,22 +242,28 @@ export async function decideProposal(actor: OpsActor, input: {
     return { status: result.status };
   });
 }
-export async function readPortrait(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, db = opsStore()) {
+export async function readPortrait(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, db = opsStore(), photoId?: string) {
   // Transaction ensures current site and portrait are from the same consistent snapshot.
   return db.run(async tx => {
     const w = await managed(tx,actor,ref);
-    const photo = w.hasPortrait ? await tx.get<EncodedPhoto>(PHOTOS, personKey(w)) : null;
+    const photo = await galleryImage(tx,w,photoId===undefined ? undefined : safeId(photoId));
     if (!photo?.jpeg) throw new OpsError(404,"ยังไม่มีรูปที่อนุมัติ");
     return Buffer.from(photo.jpeg,"base64");
   });
 }
-export async function readProposedPortrait(actor: OpsActor, id: string, requestId: string, db = opsStore()) {
+export async function readApprovedGallery(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, db = opsStore()) {
+  return db.run(async tx=>{
+    const w = await managed(tx,actor,ref);
+    return (await loadGallery(tx,w)).gallery;
+  });
+}
+export async function readProposedPortrait(actor: OpsActor, id: string, requestId: string, db = opsStore(), index = 0) {
   return db.run(async tx => {
     const p = await reviewItem(tx,actor,id,requestId);
     if (p.type !== "PHOTO") throw new OpsError(404,"ไม่พบรูป");
     const w = await managed(tx,actor,{kind:p.kind,workerId:p.workerId});
     if (w.projectId !== p.projectId || generation(w) !== p.generation || !current(w)) throw stale();
-    const photo = await tx.get<EncodedPhoto>(STAGED_PHOTOS,p.id);
+    const photo = stagedPhotos(await tx.get<StagedPhotoBatch>(STAGED_PHOTOS,p.id))[index];
     if (!photo?.jpeg) throw new OpsError(404,"ไม่พบรูป");
     return Buffer.from(photo.jpeg,"base64");
   });

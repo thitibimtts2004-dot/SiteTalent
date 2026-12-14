@@ -8,6 +8,7 @@ export interface OpsReader {
   list<T>(bucket: string, eq?: Eq, limit?: number): Promise<T[]>;
 }
 export interface OpsTransaction extends OpsReader {
+  delete(bucket: string, id: string): void;
   set<T extends object>(bucket: string, id: string, value: T): void;
 }
 export interface OpsStore extends OpsReader {
@@ -58,6 +59,11 @@ export function createMemoryOpsStore(): OpsStore {
         const tx: OpsTransaction = {
           get: (b, id) => { checkRead(); return reader.get(b, id); },
           list: (b, eq, limit) => { checkRead(); return reader.list(b, eq, limit); },
+          delete(bucket, id) {
+            valid(bucket, id);
+            wrote = true;
+            draft.get(bucket)?.delete(id);
+          },
           set(bucket, id, value) {
             valid(bucket, id);
             wrote = true;
@@ -118,6 +124,7 @@ export function opsStore(): OpsStore {
         async list<U>(b: string, eq?: Eq, limit?: number) {
           return (await tx.get(query(b, eq, limit))).docs.map((d) => d.data() as U);
         },
+        delete(b, id) { tx.delete(doc(b, id)); },
         set(b, id, value) { tx.set(doc(b, id), value); },
       }));
     },
