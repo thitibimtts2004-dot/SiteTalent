@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ACTIVITY_MAX_AGE_MS, type IdleState } from "./idle-config";
+import { ACTIVITY_MAX_AGE_MS, IDLE_REASON, type IdleState } from "./idle-config";
 
 const SHARED_KEY = "sitetalent:session-activity:v1";
 const timeoutNotice = "ออกจากระบบอัตโนมัติหลังไม่มีกิจกรรม 5 นาที กรุณาเข้าสู่ระบบใหม่";
@@ -55,7 +55,7 @@ export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
       setExpired(true);
       if (pendingTouch?.id === activityId) pendingTouch = null;
       // Hard navigation drops private client data and does not revoke a different live tab.
-      window.location.replace(`/login?notice=${encodeURIComponent(timeoutNotice)}`);
+      window.location.replace(`/login?${new URLSearchParams({ [IDLE_REASON.param]:IDLE_REASON.value })}`);
     }
     function checkDeadline() {
       syncShared();
@@ -148,7 +148,7 @@ export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
   }, [activityId, checkedAt, idleExpiresAt, nextWriteAt]);
 
   return expired ? (
-    <div role="alert" aria-live="assertive" className="fixed inset-0 z-[1000] grid place-items-center bg-slate-50 p-6 text-center">
+    <div role="alert" aria-live="assertive" style={{ position:"fixed", inset:0, zIndex:1000, background:"#f8fafc" }} className="grid place-items-center p-6 text-center">
       <p className="max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-base font-semibold text-slate-900 shadow-sm">{timeoutNotice}</p>
     </div>
   ) : null;

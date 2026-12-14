@@ -219,7 +219,10 @@ export async function listWorkers(
   return workers.filter((w) => {
     if (site && w.site !== site) return false;
     if (contractor && w.contractor !== contractor) return false;
-    if (skillId && !(w.skills[skillId] >= 1)) return false;
+    if (skillId) {
+      const level = w.skills?.[skillId];
+      if (level !== 1 && level !== 2) return false;
+    }
     if (q && !w.name.toLowerCase().includes(q) && !w.code.toLowerCase().includes(q))
       return false;
     return true;

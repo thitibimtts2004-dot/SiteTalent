@@ -16,7 +16,9 @@
 - Browser tabs in the same origin may share non-secret activity timing metadata
   for the same session. This is a responsiveness hint only: all access decisions
   are made on the server. No bearer token is exposed to scripts or browser storage.
-- On expiration, the browser replaces the page with login and a notice. Focus,
+- On expiration, the browser replaces the page with login and an acknowledgement dialog. Choosing OK
+  dismisses the dialog without restoring the expired session, and the notice
+  does not repeat on refresh after acknowledgement. Focus,
   tab visibility and history restoration also trigger a local deadline check.
   A timer in a suspended tab can wait until it wakes, but protected requests to
   the server always fail after expiry. If the tab goes offline or is suspended

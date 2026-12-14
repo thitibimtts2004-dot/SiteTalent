@@ -1,6 +1,9 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { assessmentEnabled } from "@/lib/assessment/availability";
 import { currentActor } from "@/lib/identity/session";
+import IdleTimeoutDialog from "@/components/IdleTimeoutDialog";
+import { IDLE_REASON } from "@/lib/identity/idle-config";
 import { Feedback, type Params } from "@/lib/identity/ui";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +47,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
   const status = await searchParams;
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">
+      {status[IDLE_REASON.param] === IDLE_REASON.value && <IdleTimeoutDialog />}
       <div className="w-full max-w-5xl overflow-hidden rounded-3xl border border-violet-100 bg-white shadow-[0_22px_65px_-34px_rgba(44,28,87,0.36)] lg:grid lg:min-h-[552px] lg:grid-cols-[minmax(0,0.93fr)_minmax(0,1.07fr)]">
         <aside aria-label="เกี่ยวกับ SiteTalent" className="relative overflow-hidden border-b border-violet-100 bg-violet-50 px-5 py-5 text-slate-950 sm:px-8 lg:flex lg:flex-col lg:border-0 lg:bg-[#2b1b51] lg:px-11 lg:py-10 lg:text-white">
           <Brand />
@@ -75,6 +79,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
             <span>ยังไม่มีบัญชี?</span>
             <Link className="rounded-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-700" href="/register" prefetch={false}>ลงทะเบียน</Link>
           </div>
+          {assessmentEnabled()&&<Link href="/assess" prefetch={false} className="mt-3 inline-flex min-h-11 items-center self-start rounded-sm text-sm font-semibold text-violet-800 underline underline-offset-4">
+            เสนอประเมินทักษะแรงงาน (ไม่ต้องเข้าสู่ระบบ)
+          </Link>}
         </section>
       </div>
     </main>

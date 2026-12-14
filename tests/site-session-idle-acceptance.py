@@ -2,7 +2,7 @@
 import os
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -39,11 +39,36 @@ with sync_playwright() as api:
     blocked=context.request.get(base+"/api/workforce/roster?projectId=unused&kind=COMPANY",max_redirects=0)
     assert blocked.status==401, blocked.status
     page.clock.fast_forward(300400)
-    expect(page.get_by_role("status")).to_contain_text("ไม่มีกิจกรรม 5 นาที")
-    expect(page.get_by_role("heading",name="เข้าสู่ระบบ",exact=True)).to_be_visible()
+    dialog=page.get_by_role("alertdialog",name="ออกจากระบบอัตโนมัติ")
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text("ไม่มีกิจกรรม 5 นาที")
+    confirm=dialog.get_by_role("button",name="ตกลง",exact=True)
+    expect(confirm).to_be_focused()
+    expect(page.get_by_text("จัดการแรงงานรายโครงการ",exact=True)).to_have_count(0)
+    assert parse_qs(urlsplit(page.url).query).get("reason")==["session-idle"], page.url
+    page.set_viewport_size({"width":320,"height":620})
+    box=dialog.bounding_box()
+    assert box and box["x"]>=0 and box["width"]+box["x"]<=320 and box["height"]<=620, box
     assert len(events)==1, events
     if out:=os.environ.get("QA_OUT"):
         page.screenshot(path=str(Path(out)/"SiteTalent-Idle-5-minutes.png"))
+    confirm.tap()
+    expect(dialog).to_have_count(0)
+    expect(page.get_by_label("อีเมล",exact=True)).to_be_focused()
+    expect(page.get_by_role("heading",name="เข้าสู่ระบบ",exact=True)).to_be_visible()
+    assert "reason" not in parse_qs(urlsplit(page.url).query)
+    assert context.request.get(base+"/api/workforce/roster?projectId=unused&kind=COMPANY").status==401
+    page.reload()
+    expect(dialog).to_have_count(0)
+    page.goto(base+"/login?"+urlencode({"notice":"ข้อความปกติ","reason":"manual"}))
+    expect(page.get_by_role("status")).to_have_text("ข้อความปกติ")
+    expect(dialog).to_have_count(0)
+    page.goto(base+"/login?"+urlencode({"notice":"ข้อความปกติ","reason":"session-idle"}))
+    expect(dialog).to_be_visible()
+    confirm.press("Enter")
+    expect(dialog).to_have_count(0)
+    expect(page.get_by_role("status")).to_have_text("ข้อความปกติ")
+    assert parse_qs(urlsplit(page.url).query)=={"notice":["ข้อความปกติ"]}
     context.close()
     browser.close()
-print("PASS integrated mobile Chromium: idle no requests, trusted interaction renews, expired API gets 401, and visible five-minute sign-out notice")
+print("PASS integrated mobile Chromium: idle no requests, trusted interaction renews, expired API gets 401, and signed-out timeout dialog remains dismissed after acknowledgement")

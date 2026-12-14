@@ -8,7 +8,7 @@
  *
  * Metrics are PEOPLE-based (re-signed 2026-10-07 — the old cell-based %skilled read
  * ~15% beside a donut showing ~68% of people at level 2, and could never reach 65%):
- *   %skilled       = p2 / (p0 + p1 + p2)   — share of PEOPLE with ≥1 skill at level 2
+ *   %skilled       = p2 / (p0 + p1 + p2 + pending) — share of PEOPLE with ≥1 skill at level 2
  *   %independent   = p2 / (p1 + p2)        — of the people who can do something, how many reach level 2
  * `cells` (worker×skill counts) is still returned for reference only.
  *
@@ -19,21 +19,23 @@
  * Both are returned as PERCENTAGE POINTS (0..100) so the scatter's 65% line reads y=65.
  */
 import type { Worker } from "./types";
+import { compactSkillAt } from "./skillStatus";
 import { SKILLS, SKILL_IDS } from "./skills";
 
 /** The slim, browser-safe shape sent to the client. For this INTERNAL tool the
  *  user accepted worker code+name reaching the browser (drill-down search table);
- *  per-skill LEVELS travel as the compact `sk` digits (not PII); assessor/date are dropped. */
+ *  per-skill LEVELS travel as the compact `sk` string (not PII); assessor/date are dropped. */
 export interface ClientWorker {
   code: string;
   name: string;
   site: string;
   contractor: string;
   position: string;
-  l0: number; // skills at level 0 (ทำไม่ได้/ไม่ได้บันทึก)
+  l0: number; // assessed as level 0 (ทำไม่ได้)
+  lP?: number; // missing or awaiting assessment
   l1: number; // skills at level 1 (ทำได้บางส่วน)
   l2: number; // skills at level 2 (ทำได้ผ่านมาตรฐาน)
-  /** per-skill level as one digit each, in SKILL_IDS order (e.g. "01200…", 17 chars) —
+  /** per-skill level as one character each; "-" means pending, in SKILL_IDS order (e.g. "01200…", 17 chars) —
    *  lets the skill filter recompute every chart for a single skill. Not PII. */
   sk?: string;
 }
@@ -44,21 +46,23 @@ export interface DashboardFilters {
   site?: string;
   contractor?: string;
   skill?: string; // a SKILL_IDS id, e.g. "s01"
-  level?: string; // "0" | "1" | "2" — each worker's HIGHEST in-scope level (donut slice)
+  level?: string; // "0" | "1" | "2" | "P" — each worker's HIGHEST in-scope level (donut slice)
 }
 
-export const LEVEL_KEYS = ["0", "1", "2"] as const;
+export const LEVEL_KEYS = ["0", "1", "2", "P"] as const;
 
 /** One row of a site or contractor breakdown (drives the stacked bars + scatter). */
 export interface GroupRow {
   name: string;
   headcount: number;
   l0: number;
+  lP: number;
   l1: number;
   l2: number;
   pctSkilled: number; // 0..100 — % of the group's people with ≥1 level-2 skill
   // people by their highest in-scope level (each worker counted once)
   p0: number;
+  pP: number;
   p1: number;
   p2: number;
 }
@@ -68,16 +72,17 @@ export interface SkillRow {
   id: string;
   label: string;
   l0: number;
+  lP: number;
   l1: number;
   l2: number;
 }
 
 /** Everything the dashboard renders for the current position filter. */
 export interface DashboardData {
-  cells: { l0: number; l1: number; l2: number };
+  cells: { l0: number; l1: number; l2: number; lP: number };
   /** headcount split by each worker's highest in-scope level. IGNORES the level
-   *  filter so the donut keeps all three slices and can highlight the chosen one. */
-  people: { l0: number; l1: number; l2: number };
+   *  filter so the donut keeps all slices and can highlight the chosen one. */
+  people: { l0: number; l1: number; l2: number; lP: number };
   /** people already at level 2 who ALSO hold a level-1 skill in scope — they sit in
    *  people.l2, so the level-1 bucket alone undercounts who can be trained further.
    *  Always 0 under a skill filter (one skill = one level per worker). */
@@ -104,7 +109,7 @@ export interface DashboardData {
   contractors: string[];
 }
 
-type Levels = (w: ClientWorker) => { l0: number; l1: number; l2: number };
+type Levels = (w: ClientWorker) => { l0: number; l1: number; l2: number; lP?: number };
 
 /** All 17 skills (the worker's own l0/l1/l2 totals). */
 const allSkillLevels: Levels = (w) => w;
@@ -113,23 +118,25 @@ const allSkillLevels: Levels = (w) => w;
 function oneSkillLevels(skillId: string): Levels {
   const i = SKILL_IDS.indexOf(skillId);
   return (w) => {
-    const lv = i < 0 ? 0 : Number(w.sk?.[i] ?? 0);
-    return { l0: lv === 0 ? 1 : 0, l1: lv === 1 ? 1 : 0, l2: lv === 2 ? 1 : 0 };
+    const lv = compactSkillAt(w.sk, i);
+    return { l0: lv === 0 ? 1 : 0, l1: lv === 1 ? 1 : 0, l2: lv === 2 ? 1 : 0, lP: lv === null ? 1 : 0 };
   };
 }
 
-/** A worker's highest level across the in-scope skills (0 = none at level 1+). */
-const topLevel = (v: { l1: number; l2: number }): 0 | 1 | 2 => (v.l2 > 0 ? 2 : v.l1 > 0 ? 1 : 0);
+/** Highest assessed level in scope, or P when no score is recorded. */
+const topLevel = (v: { l0: number; l1: number; l2: number }): "0" | "1" | "2" | "P" =>
+  (v.l2 > 0 ? "2" : v.l1 > 0 ? "1" : v.l0 > 0 ? "0" : "P");
 
-/** People per level for every skill. A worker with no `sk` counts as level 0. */
+/** People per level for every skill. An absent score is awaiting assessment. */
 function skillRows(ws: ClientWorker[]): SkillRow[] {
-  const rows = SKILLS.map((s) => ({ id: s.id, label: s.label, l0: 0, l1: 0, l2: 0 }));
+  const rows = SKILLS.map((s) => ({ id: s.id, label: s.label, l0: 0, l1: 0, l2: 0, lP: 0 }));
   for (const w of ws) {
     rows.forEach((r, i) => {
-      const lv = Number(w.sk?.[i] ?? 0);
+      const lv = compactSkillAt(w.sk, i);
       if (lv === 2) r.l2++;
       else if (lv === 1) r.l1++;
-      else r.l0++;
+      else if (lv === 0) r.l0++;
+      else r.lP++;
     });
   }
   return rows;
@@ -137,16 +144,21 @@ function skillRows(ws: ClientWorker[]): SkillRow[] {
 
 /** Drop a full Worker to the browser-safe ClientWorker shape. */
 export function slimWorker(w: Worker): ClientWorker {
+  const sk = SKILL_IDS.map((id) => {
+    const level = w.skills?.[id];
+    return level === 0 || level === 1 || level === 2 ? String(level) : "-";
+  }).join("");
   return {
     code: w.code,
     name: w.name,
     site: w.site,
     contractor: w.contractor,
     position: w.position,
-    l0: w.totals.none,
-    l1: w.totals.lvl1,
-    l2: w.totals.lvl2,
-    sk: SKILL_IDS.map((id) => String(w.skills[id] ?? 0)).join(""),
+    l0: [...sk].filter(v=>v==="0").length,
+    l1: [...sk].filter(v=>v==="1").length,
+    l2: [...sk].filter(v=>v==="2").length,
+    lP: [...sk].filter(v=>v==="-").length,
+    sk,
   };
 }
 
@@ -167,10 +179,12 @@ function rowFor(name: string, ws: ClientWorker[], levels: Levels): GroupRow {
   let l0 = 0;
   let l1 = 0;
   let l2 = 0;
-  const p = [0, 0, 0];
+  let lP = 0;
+  const p = { "0": 0, "1": 0, "2": 0, P: 0 };
   for (const w of ws) {
     const v = levels(w);
     l0 += v.l0;
+    lP += v.lP ?? 0;
     l1 += v.l1;
     l2 += v.l2;
     p[topLevel(v)]++;
@@ -179,10 +193,12 @@ function rowFor(name: string, ws: ClientWorker[], levels: Levels): GroupRow {
     name,
     headcount: ws.length,
     l0,
+    lP,
     l1,
     l2,
-    pctSkilled: pctSkilled(p[0], p[1], p[2]),
+    pctSkilled: pctSkilled(p[0] + p.P, p[1], p[2]),
     p0: p[0],
+    pP: p.P,
     p1: p[1],
     p2: p[2],
   };
@@ -265,8 +281,8 @@ export function aggregate(
   const byContractor = allContractors.slice(0, 10);
 
   return {
-    cells: { l0: total.l0, l1: total.l1, l2: total.l2 },
-    people: { l0: donutBase.p0, l1: donutBase.p1, l2: donutBase.p2 },
+    cells: { l0: total.l0, l1: total.l1, l2: total.l2, lP: total.lP },
+    people: { l0: donutBase.p0, l1: donutBase.p1, l2: donutBase.p2, lP: donutBase.pP },
     upskillable: scoped.filter((w) => {
       const v = levels(w);
       return v.l2 > 0 && v.l1 > 0;
