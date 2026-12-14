@@ -1,0 +1,100 @@
+import { NextRequest, NextResponse } from "next/server";
+import { OpsError } from "@/lib/ops-contract";
+import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
+import {
+  changePassword, claimOwnerSetup, login, normalizeEmail, register, revokeToken, saveAccount, saveProject,
+  SESSION_SECONDS, takeAttempt, type AccountStatus,
+} from "@/lib/identity/service";
+
+export const runtime = "nodejs";
+const redirects: Record<string, string> = {
+  login:"/login", register:"/register", logout:"/account", password:"/account",
+  "owner-setup":"/setup-owner",
+  "project-save":"/accounts", "user-save":"/accounts",
+};
+
+async function smallForm(request: NextRequest) {
+  if (!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") || !request.body) {
+    throw new OpsError(400, "แบบฟอร์มไม่ถูกต้อง");
+  }
+  const reader=request.body.getReader(), decoder=new TextDecoder();
+  let size=0, body="";
+  while (true) {
+    const chunk=await reader.read();
+    if (chunk.done) break;
+    size+=chunk.value.byteLength;
+    if (size>8192) {
+      void reader.cancel();
+      throw new OpsError(400, "แบบฟอร์มใหญ่เกินกำหนด");
+    }
+    body+=decoder.decode(chunk.value,{stream:true});
+  }
+  return new URLSearchParams(body+decoder.decode());
+}
+
+export async function POST(request:NextRequest,{params}:{params:Promise<{action:string}>}) {
+  const {action}=await params;
+  if (!Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
+  const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
+  let expectedOrigin: string;
+  try { expectedOrigin=new URL(rawOrigin).origin; } catch { return new NextResponse(null,{status:500}); }
+  if (request.headers.get("origin")!==expectedOrigin) return new NextResponse(null,{status:403});
+  const insecureSynthetic=process.env.SITETALENT_OPS_TEST_MODE==="memory" &&
+    /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(expectedOrigin);
+  const cookieAttrs={httpOnly:true,secure:!insecureSynthetic,sameSite:"lax" as const,path:"/"};
+  const redirect=(path:string, key?:string, message?:string)=>{
+    const url=new URL(path,expectedOrigin);
+    if (key && message) url.searchParams.set(key,message);
+    const response=NextResponse.redirect(url,303);
+    response.headers.set("Cache-Control","no-store");
+    return response;
+  };
+  try {
+    const form=await smallForm(request);
+    const get=(k:string)=>form.get(k)??"";
+    if (action==="owner-setup") {
+      if (get("password")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+      await claimOwnerSetup(get("token"),get("password"));
+      return redirect("/login","notice","ตั้งรหัสผ่านบัญชีผู้ดูแลแล้ว กรุณาเข้าสู่ระบบ");
+    }
+    if (action==="login") {
+      const token=await login({email:get("email"),password:get("password")});
+      const response=redirect("/operations");
+      response.cookies.set(SESSION_COOKIE,token,{...cookieAttrs,maxAge:SESSION_SECONDS});
+      return response;
+    }
+    if (action==="register") {
+      if (get("password")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านทั้งสองช่องไม่ตรงกัน");
+      const email=normalizeEmail(get("email"));
+      await takeAttempt(`register:${email}`,6);
+      await register({email,displayName:get("displayName"),password:get("password"),projectId:get("projectId")});
+      return redirect("/login","notice","ส่งคำขอแล้ว กรุณารอผู้ดูแลระบบอนุมัติก่อนเข้าใช้");
+    }
+    if (action==="logout") {
+      const token=request.cookies.get(SESSION_COOKIE)?.value;
+      if (token) await revokeToken(token);
+      const response=redirect("/login","notice","ออกจากระบบแล้ว");
+      response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
+      return response;
+    }
+    const user=await currentActor();
+    if (!user) return redirect("/login","error","กรุณาเข้าสู่ระบบก่อน");
+    if (action==="password") {
+      if (get("newPassword")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน");
+      await changePassword(user,get("oldPassword"),get("newPassword"));
+      const response=redirect("/login","notice","เปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบใหม่");
+      response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
+      return response;
+    }
+    if (user.role!=="ORG_ADMIN") return new NextResponse(null,{status:403});
+    if (action==="project-save") {
+      await saveProject(user,{id:get("id"),name:get("name"),active:get("active")==="yes",legacySiteName:get("legacySiteName")});
+      return redirect("/accounts","notice","บันทึกโครงการแล้ว");
+    }
+    await saveAccount(user,{userId:get("userId"),status:get("status") as AccountStatus,projectIds:form.getAll("projectIds")});
+    return redirect("/accounts","notice","บันทึกสิทธิ์บัญชีแล้ว");
+  } catch (e) {
+    const message=e instanceof OpsError ? e.message : "ไม่สามารถดำเนินการได้ กรุณาลองใหม่หรือติดต่อผู้ดูแลระบบ";
+    return redirect(redirects[action],"error",message);
+  }
+}

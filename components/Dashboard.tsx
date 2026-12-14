@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   PieChart,
   Pie,
@@ -50,7 +50,7 @@ type ScatterView = "site" | "contractor";
 // ── small building blocks ────────────────────────────────────────────────
 function Card({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
       <div className="text-sm text-slate-500">{label}</div>
       <div className="mt-1 text-3xl font-semibold text-slate-900">{value}</div>
       {sub && <div className="mt-1 text-xs text-slate-400">{sub}</div>}
@@ -62,16 +62,102 @@ function Panel({
   title,
   children,
   className = "",
+  id,
 }: {
   title: string;
   children: React.ReactNode;
   className?: string;
+  id?: string;
 }) {
+  // Recharts can retain its last tooltip position after the viewport narrows.
   return (
-    <section className={`min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm ${className}`}>
+    <section id={id} className={`min-w-0 overflow-x-clip rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${className}`}>
       <h2 className="mb-4 text-lg font-semibold text-slate-800">{title}</h2>
       {children}
     </section>
+  );
+}
+
+type BarLevel = keyof typeof LEVEL_NAMES;
+type TouchBarRow = {
+  id: string;
+  label: string;
+  summary: string;
+  scale: number;
+  segments: { level: BarLevel; count: number }[];
+};
+
+/** The same counts as the desktop charts, with labels above the bars on phones. */
+function TouchBars({
+  rows,
+  selected,
+  onSelect,
+  levels,
+  scaleLabel,
+  target,
+}: {
+  rows: TouchBarRow[];
+  selected?: string;
+  onSelect: (id: string) => void;
+  levels: readonly BarLevel[];
+  scaleLabel: string;
+  target?: number;
+}) {
+  return (
+    <div className="space-y-3 sm:hidden">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-700">
+        {levels.map((level) => (
+          <span key={level} className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: C[level] }} />
+            ระดับ {level.slice(1)}
+          </span>
+        ))}
+        <span className="text-slate-600">{scaleLabel}</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="py-4 text-sm text-slate-600">ไม่พบข้อมูลตามเงื่อนไข</p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((row) => {
+            const active = selected === row.id;
+            const counts = row.segments.map(({ level, count }) => `ระดับ ${level.slice(1)} ${count} คน`).join(", ");
+            return (
+              <li key={row.id}>
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`${row.label}, ${row.summary}, ${counts}`}
+                  disabled={!row.id}
+                  onClick={() => onSelect(row.id)}
+                  className={`block min-h-11 w-full rounded-lg border p-2.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600 disabled:cursor-default ${active ? "border-purple-400 bg-purple-50" : "border-slate-200 bg-white"}`}
+                >
+                  <span className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                    <span className="min-w-0 break-words text-sm font-medium text-slate-900">{row.label}</span>
+                    <span className="text-xs tabular-nums text-slate-700">{row.summary}</span>
+                  </span>
+                  <span className="relative mt-2 block" aria-hidden="true">
+                    <span data-touch-bar="" className="flex h-3 w-full overflow-hidden rounded bg-slate-100">
+                      {row.segments.map(({ level, count }) => (
+                        <span
+                          key={level}
+                          style={{ width: `${row.scale > 0 ? (count / row.scale) * 100 : 0}%`, backgroundColor: C[level] }}
+                        />
+                      ))}
+                    </span>
+                    {target !== undefined && (
+                      <span
+                        className="absolute inset-y-0 border-l-2 border-dashed border-slate-800"
+                        style={{ left: `${target}%` }}
+                      />
+                    )}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -96,73 +182,93 @@ function StackedByGroup({
       pctLabel: r.pctSkilled >= 12 ? pct(r.pctSkilled) : "",
     }));
   return (
-    <div style={{ width: "100%", height: Math.max(240, data.length * 42 + 40) }}>
-      <ResponsiveContainer>
-        <BarChart
-          data={data}
-          layout="vertical"
-          stackOffset="expand"
-          margin={{ top: 20, right: 24, left: 8, bottom: 4 }}
-        >
-          <XAxis
-            type="number"
-            tickFormatter={(v: number) => `${Math.round(v * 100)}%`}
-            tick={{ fontFamily: THAI, fontSize: 12, fill: "#475569" }}
-          />
-          <YAxis
-            type="category"
-            dataKey="label"
-            width={190}
-            interval={0}
-            tick={{ fontFamily: THAI, fontSize: 12, fill: "#334155" }}
-          />
-          <Tooltip
-            formatter={(v: number, name: string) => [`${v.toLocaleString()} คน`, name]}
-            labelFormatter={(l: string) => l}
-            contentStyle={{ fontFamily: THAI, fontSize: 12 }}
-          />
-          <Legend wrapperStyle={{ fontFamily: THAI, fontSize: 12, paddingTop: 4 }} />
-          <Bar
-            dataKey="p2"
-            name={LEVEL_NAMES.l2}
-            stackId="s"
-            fill={C.l2}
-            style={CLICKABLE}
-            onClick={(d: { name?: string }) => d?.name && onSelect(d.name)}
+    <>
+      <TouchBars
+        rows={data.map((r) => ({
+          id: r.name,
+          label: r.name ? r.label : `ไม่ระบุ (${r.headcount.toLocaleString()} คน)`,
+          summary: `ระดับ 2 ${pct(r.pctSkilled)}`,
+          scale: r.headcount,
+          segments: [
+            { level: "l2", count: r.p2 },
+            { level: "l1", count: r.p1 },
+            { level: "l0", count: r.p0 },
+          ],
+        }))}
+        selected={selected}
+        onSelect={onSelect}
+        levels={["l2", "l1", "l0"]}
+        scaleLabel={`เส้นประ = เป้า ${THRESHOLD}%`}
+        target={THRESHOLD}
+      />
+      <div className="hidden sm:block" style={{ width: "100%", height: Math.max(240, data.length * 42 + 40) }}>
+        <ResponsiveContainer>
+          <BarChart
+            data={data}
+            layout="vertical"
+            stackOffset="expand"
+            margin={{ top: 20, right: 24, left: 8, bottom: 4 }}
           >
-            {data.map((r) => (
-              <Cell key={r.name} fillOpacity={opacityFor(selected, r.name)} />
-            ))}
-            <LabelList
-              dataKey="pctLabel"
-              position="insideLeft"
-              style={{ fontFamily: THAI, fontSize: 12, fontWeight: 600, fill: "#fff" }}
+            <XAxis
+              type="number"
+              tickFormatter={(v: number) => `${Math.round(v * 100)}%`}
+              tick={{ fontFamily: THAI, fontSize: 12, fill: "#475569" }}
             />
-          </Bar>
-          {(["p1", "p0"] as const).map((k) => (
+            <YAxis
+              type="category"
+              dataKey="label"
+              width={190}
+              interval={0}
+              tick={{ fontFamily: THAI, fontSize: 12, fill: "#334155" }}
+            />
+            <Tooltip
+              formatter={(v: number, name: string) => [`${v.toLocaleString()} คน`, name]}
+              labelFormatter={(l: string) => l}
+              contentStyle={{ fontFamily: THAI, fontSize: 12 }}
+            />
+            <Legend wrapperStyle={{ fontFamily: THAI, fontSize: 12, paddingTop: 4 }} />
             <Bar
-              key={k}
-              dataKey={k}
-              name={k === "p1" ? LEVEL_NAMES.l1 : LEVEL_NAMES.l0}
+              dataKey="p2"
+              name={LEVEL_NAMES.l2}
               stackId="s"
-              fill={k === "p1" ? C.l1 : C.l0}
+              fill={C.l2}
               style={CLICKABLE}
               onClick={(d: { name?: string }) => d?.name && onSelect(d.name)}
             >
               {data.map((r) => (
                 <Cell key={r.name} fillOpacity={opacityFor(selected, r.name)} />
               ))}
+              <LabelList
+                dataKey="pctLabel"
+                position="insideLeft"
+                style={{ fontFamily: THAI, fontSize: 12, fontWeight: 600, fill: "#fff" }}
+              />
             </Bar>
-          ))}
-          <ReferenceLine
-            x={THRESHOLD / 100}
-            stroke="#334155"
-            strokeDasharray="6 4"
-            label={{ value: "เป้า 65%", position: "top", fontFamily: THAI, fontSize: 11, fill: "#334155" }}
-          />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
+            {(["p1", "p0"] as const).map((k) => (
+              <Bar
+                key={k}
+                dataKey={k}
+                name={k === "p1" ? LEVEL_NAMES.l1 : LEVEL_NAMES.l0}
+                stackId="s"
+                fill={k === "p1" ? C.l1 : C.l0}
+                style={CLICKABLE}
+                onClick={(d: { name?: string }) => d?.name && onSelect(d.name)}
+              >
+                {data.map((r) => (
+                  <Cell key={r.name} fillOpacity={opacityFor(selected, r.name)} />
+                ))}
+              </Bar>
+            ))}
+            <ReferenceLine
+              x={THRESHOLD / 100}
+              stroke="#334155"
+              strokeDasharray="6 4"
+              label={{ value: "เป้า 65%", position: "top", fontFamily: THAI, fontSize: 11, fill: "#334155" }}
+            />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </>
   );
 }
 
@@ -174,7 +280,7 @@ function skillsAt(w: ClientWorker, level: 1 | 2): string[] {
 function SkillChips({ title, skills, cls }: { title: string; skills: string[]; cls: string }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="w-40 shrink-0 text-xs text-slate-500">{title}</span>
+      <span className="w-full shrink-0 text-xs text-slate-500 sm:w-40">{title}</span>
       {skills.length === 0 ? (
         <span className="text-xs text-slate-400">—</span>
       ) : (
@@ -210,6 +316,7 @@ function SkillPanel({
     )
     .map((r) => ({ ...r, workforce: r.l1 + r.l2 })); // bar-end label
   const share = (n: number) => (headcount === 0 ? "0%" : pct((n / headcount) * 100));
+  const mobileScale = Math.max(0, ...sorted.map((r) => r.workforce));
 
   return (
     <Panel title="จำนวนคนรายทักษะ (17 ทักษะ)">
@@ -224,7 +331,7 @@ function SkillPanel({
           <button
             key={v}
             onClick={() => setSort(v)}
-            className={`rounded-lg px-3 py-1 text-sm ${
+            className={`min-h-11 rounded-lg px-3 py-1 text-sm sm:min-h-0 ${
               sort === v ? "bg-[#6C3BE0] text-white" : "border border-slate-300 bg-white text-slate-700"
             }`}
           >
@@ -232,7 +339,20 @@ function SkillPanel({
           </button>
         ))}
       </div>
-      <div style={{ width: "100%", height: 17 * 30 + 60 }}>
+      <TouchBars
+        rows={sorted.map((r) => ({
+          id: r.id,
+          label: r.label,
+          summary: `${r.workforce.toLocaleString()} คน`,
+          scale: mobileScale,
+          segments: [{ level: "l2", count: r.l2 }, { level: "l1", count: r.l1 }],
+        }))}
+        selected={selected}
+        onSelect={onSelect}
+        levels={["l2", "l1"]}
+        scaleLabel={`สเกล 0–${mobileScale.toLocaleString()} คน`}
+      />
+      <div className="hidden sm:block" style={{ width: "100%", height: 17 * 30 + 60 }}>
         <ResponsiveContainer>
           <BarChart data={sorted} layout="vertical" margin={{ top: 4, right: 48, left: 8, bottom: 4 }}>
             <XAxis
@@ -329,6 +449,13 @@ export default function Dashboard({
   const [filters, setFilters] = useState<DashboardFilters>(initialFilters);
   const [scatterView, setScatterView] = useState<ScatterView>("site");
   const [search, setSearch] = useState("");
+  const workerSearch = useRef<HTMLInputElement>(null);
+  const jumpToWorkerSearch = () => {
+    const input = workerSearch.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.closest("section")?.scrollIntoView({ block: "start" });
+  };
   const [expanded, setExpanded] = useState<Set<string>>(new Set()); // worker codes
   const toggleRow = (code: string) =>
     setExpanded((prev) => {
@@ -453,6 +580,17 @@ export default function Dashboard({
           </button>
         )}
       </header>
+      <button
+        type="button"
+        onClick={jumpToWorkerSearch}
+        className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-purple-200 bg-purple-50 px-4 text-sm font-semibold text-purple-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600 sm:hidden"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <circle cx="10.5" cy="10.5" r="6" />
+          <path d="m15 15 4.5 4.5" />
+        </svg>
+        ค้นหารายบุคคล
+      </button>
 
       {/* filter bar */}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -463,7 +601,7 @@ export default function Dashboard({
               <select
                 value={filters[s.key] ?? ""}
                 onChange={(e) => setFilter(s.key, e.target.value)}
-                className={`rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-800 ${
+                className={`min-h-11 w-full rounded-lg border bg-white px-3 py-1.5 text-base text-slate-800 sm:min-h-0 sm:text-sm ${
                   filters[s.key] ? "border-purple-400" : "border-slate-300"
                 }`}
               >
@@ -505,7 +643,7 @@ export default function Dashboard({
       </div>
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
         <Card
           label="คนผ่านมาตรฐาน (ระดับ 2)"
           value={pct(data.pctSkilled)}
@@ -595,7 +733,7 @@ export default function Dashboard({
               <button
                 key={v}
                 onClick={() => switchScatter(v)}
-                className={`rounded-lg px-3 py-1 text-sm ${
+                className={`min-h-11 rounded-lg px-3 py-1 text-sm sm:min-h-0 ${
                   scatterView === v
                     ? "bg-[#6C3BE0] text-white"
                     : "border border-slate-300 bg-white text-slate-700"
@@ -678,66 +816,92 @@ export default function Dashboard({
       />
 
       {/* drill-down worker table (internal-use record lookup) */}
-      <Panel title="ตารางรายบุคคล (ค้นหา/สืบค้นภายในองค์กร)">
+      <Panel title="ตารางรายบุคคล (ค้นหา/สืบค้นภายในองค์กร)" id="worker-lookup" className="scroll-mt-20">
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <input
+            ref={workerSearch}
+            aria-label="ค้นหาชื่อหรือรหัสพนักงาน"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="ค้นหาชื่อ หรือ รหัสพนักงาน…"
-            className="w-64 rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-800"
+            className="min-h-11 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-base text-slate-800 sm:min-h-0 sm:w-64 sm:text-sm"
           />
-          <span className="text-xs text-slate-400">{tableRows.length.toLocaleString()} คน</span>
+          <span role="status" className="text-xs text-slate-500 sm:text-slate-400">{tableRows.length.toLocaleString()} คน</span>
           <button
             type="button"
             onClick={exportTable}
             disabled={exporting || tableRows.length === 0}
-            className="order-last ml-auto rounded-lg bg-[#16a34a] px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-[#15803d] disabled:cursor-not-allowed disabled:opacity-50"
+            className="order-last ml-auto min-h-11 rounded-lg bg-[#16a34a] px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-[#15803d] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
             title="ส่งออกแถวที่แสดงอยู่ (ตามตัวกรอง/การค้นหา) เป็นไฟล์ Excel"
           >
             {exporting ? "กำลังส่งออก…" : "⬇ Export Excel"}
           </button>
         </div>
-        <div className="max-h-[420px] overflow-auto rounded-lg border border-slate-200">
-          <table className="w-full text-left text-sm">
-            <thead className="sticky top-0 bg-slate-50 text-xs text-slate-500">
-              <tr>
-                <th className="w-8 px-2 py-2" aria-label="ดูทักษะ" />
-                <th className="px-3 py-2">รหัส</th>
-                <th className="px-3 py-2">ชื่อ</th>
-                <th className="px-3 py-2">ตำแหน่ง</th>
-                <th className="px-3 py-2">ไซต์</th>
-                <th className="px-3 py-2">ผรม.</th>
-                <th className="px-3 py-2 text-right">ระดับ 0</th>
-                <th className="px-3 py-2 text-right">ระดับ 1</th>
-                <th className="px-3 py-2 text-right">ระดับ 2</th>
+        <div className="max-h-[65svh] overflow-auto rounded-lg sm:max-h-[420px] sm:border sm:border-slate-200">
+          <table role="table" className="block w-full text-left text-sm sm:table">
+            <thead role="rowgroup" className="sr-only bg-slate-50 text-xs text-slate-500 sm:not-sr-only sm:sticky sm:top-0 sm:table-header-group">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="w-8 px-2 py-2" aria-label="ดูทักษะ" />
+                <th role="columnheader" scope="col" className="px-3 py-2">รหัส</th>
+                <th role="columnheader" scope="col" className="px-3 py-2">ชื่อ</th>
+                <th role="columnheader" scope="col" className="px-3 py-2">ตำแหน่ง</th>
+                <th role="columnheader" scope="col" className="px-3 py-2">ไซต์</th>
+                <th role="columnheader" scope="col" className="px-3 py-2">ผรม.</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 text-right">ระดับ 0</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 text-right">ระดับ 1</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 text-right">ระดับ 2</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup" className="block sm:table-row-group">
               {tableRows.map((w) => {
                 const open = expanded.has(w.code);
                 return (
                   <Fragment key={w.code}>
                     <tr
+                      role="row"
                       onClick={() => toggleRow(w.code)}
-                      className={`cursor-pointer border-t border-slate-100 text-slate-700 hover:bg-slate-50 ${
-                        open ? "bg-orange-50/40" : ""
+                      className={`mt-2 grid cursor-pointer grid-cols-3 items-start gap-x-1.5 gap-y-1 rounded-lg border border-slate-200 px-3 py-2 text-slate-700 first:mt-0 hover:bg-slate-50 sm:mt-0 sm:table-row sm:rounded-none sm:border-0 sm:border-t sm:border-slate-100 sm:p-0 ${
+                        open ? "rounded-b-none bg-orange-50/40" : ""
                       }`}
                       title="คลิกเพื่อดูว่าทำทักษะอะไรได้บ้าง"
                     >
-                      <td className="px-2 py-2 text-center text-xs text-slate-400">{open ? "▾" : "▸"}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{w.code}</td>
-                      <td className="px-3 py-2">{w.name}</td>
-                      <td className="px-3 py-2">{w.position}</td>
-                      <td className="px-3 py-2">{w.site}</td>
-                      <td className="px-3 py-2">{w.contractor}</td>
-                      <td className="px-3 py-2 text-right text-slate-400">{w.l0}</td>
-                      <td className="px-3 py-2 text-right">{w.l1}</td>
-                      <td className="px-3 py-2 text-right font-medium text-[#E8722C]">{w.l2}</td>
+                      <td role="cell" className="col-start-3 row-span-2 row-start-1 justify-self-end text-center text-xs text-slate-500 sm:px-2 sm:py-2 sm:text-slate-400">
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-label={`ทักษะของ ${w.name} (${w.code})`}
+                          onClick={(e) => { e.stopPropagation(); toggleRow(w.code); }}
+                          className="inline-flex min-h-11 items-center gap-1 rounded-md bg-slate-100 px-2 text-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600 sm:min-h-0 sm:bg-transparent sm:p-0 sm:text-inherit"
+                        >
+                          <span className="sm:hidden">{open ? "ซ่อน" : "ดูทักษะ"}</span>
+                          <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                        </button>
+                      </td>
+                      <td role="cell" className="col-span-2 col-start-1 row-start-2 min-w-0 break-words font-mono text-xs sm:px-3 sm:py-2">{w.code}</td>
+                      <td role="cell" className="col-span-2 col-start-1 row-start-1 min-w-0 break-words pt-0.5 font-semibold text-slate-900 sm:px-3 sm:py-2 sm:font-normal sm:text-inherit">{w.name}</td>
+                      <td role="cell" className="col-span-3 min-w-0 break-words sm:px-3 sm:py-2">
+                        <span aria-hidden="true" className="mr-1 text-slate-600 sm:hidden">ตำแหน่ง:</span>{w.position}
+                      </td>
+                      <td role="cell" className="col-span-3 min-w-0 break-words sm:px-3 sm:py-2">
+                        <span aria-hidden="true" className="mr-1 text-slate-600 sm:hidden">ไซต์:</span>{w.site}
+                      </td>
+                      <td role="cell" className="col-span-3 min-w-0 break-words sm:px-3 sm:py-2">
+                        <span aria-hidden="true" className="mr-1 text-slate-600 sm:hidden">ผู้รับเหมา:</span>{w.contractor}
+                      </td>
+                      <td role="cell" className="mt-1 rounded bg-slate-100 px-1 py-1 text-center text-xs tabular-nums text-slate-700 sm:m-0 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm sm:text-slate-400">
+                        <span aria-hidden="true" className="mr-1 sm:hidden">ระดับ 0:</span>{w.l0}
+                      </td>
+                      <td role="cell" className="mt-1 rounded bg-amber-100 px-1 py-1 text-center text-xs tabular-nums sm:m-0 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm">
+                        <span aria-hidden="true" className="mr-1 sm:hidden">ระดับ 1:</span>{w.l1}
+                      </td>
+                      <td role="cell" className="mt-1 rounded bg-orange-100 px-1 py-1 text-center text-xs font-medium tabular-nums text-orange-900 sm:m-0 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm sm:text-[#E8722C]">
+                        <span aria-hidden="true" className="mr-1 sm:hidden">ระดับ 2:</span>{w.l2}
+                      </td>
                     </tr>
                     {open && (
-                      <tr className="bg-orange-50/40">
-                        <td />
-                        <td colSpan={8} className="space-y-2 px-3 pb-3 pt-1">
+                      <tr role="row" className="block rounded-b-lg border border-t-0 border-slate-200 bg-orange-50/40 sm:table-row sm:rounded-none sm:border-0">
+                        <td role="cell" className="hidden sm:table-cell" />
+                        <td role="cell" colSpan={8} className="block space-y-2 px-3 pb-3 pt-1 sm:table-cell">
                           <SkillChips
                             title={`${LEVEL_NAMES.l2} · ${w.l2}`}
                             skills={skillsAt(w, 2)}
@@ -755,8 +919,8 @@ export default function Dashboard({
                 );
               })}
               {tableRows.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="px-3 py-6 text-center text-slate-400">
+                <tr role="row" className="block sm:table-row">
+                  <td role="cell" colSpan={9} className="block px-3 py-6 text-center text-slate-500 sm:table-cell sm:text-slate-400">
                     ไม่พบข้อมูลตามเงื่อนไข
                   </td>
                 </tr>
