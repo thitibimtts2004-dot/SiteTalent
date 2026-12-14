@@ -4,3 +4,10 @@ runConfig:
   minInstances: 0 # scale to zero when nobody is using it (lowest cost)
   maxInstances: 2
   memoryMiB: 512
+
+# Use the existing canonical hosted domain for session and origin validation.
+env:
+  - variable: SITETALENT_AUTH_ORIGIN
+    value: https://sitetalent--sitetalent-b9bb5.asia-southeast1.hosted.app
+    availability:
+      - RUNTIME
