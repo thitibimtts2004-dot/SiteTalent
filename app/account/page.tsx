@@ -1,17 +1,20 @@
 import { redirect } from "next/navigation";
-import { currentActor } from "@/lib/identity/session";
+import { currentSession } from "@/lib/identity/session";
+import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
 import { publicProjects } from "@/lib/identity/service";
 import { AccountNav,buttonClass,Feedback,Field,formClass,IdentityShell,inputClass,outlineClass,type Params } from "@/lib/identity/ui";
 
 export const dynamic="force-dynamic";
 
 export default async function MyAccountPage({searchParams}:{searchParams:Params}) {
-  const user=await currentActor();
-  if (!user) redirect("/login");
+  const session=await currentSession();
+  if (!session) redirect("/login");
+  const { actor:user, idle }=session;
   const status=await searchParams;
   const isOrg=user.role==="ORG_ADMIN";
   const projects=isOrg?[]:await publicProjects();
   return <IdentityShell title="บัญชีของฉัน" subtitle="ตรวจสอบสิทธิ์และเปลี่ยนรหัสผ่านได้ที่นี่">
+    <SessionIdleGuard initial={idle} />
     <AccountNav admin={isOrg}/>
     <Feedback error={status.error} notice={status.notice}/>
     <div className={`mb-4 ${formClass}`}><p><strong>{user.displayName}</strong><br/><span className="break-words text-slate-600">{user.email}</span></p>

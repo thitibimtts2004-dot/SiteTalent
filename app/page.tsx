@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { getDataStatus, listWorkers } from "@/lib/data";
 import { LEVEL_KEYS, slimWorker, type DashboardFilters } from "@/lib/dashboard";
-import { currentActor } from "@/lib/identity/session";
+import { currentSession } from "@/lib/identity/session";
+import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
 import type { OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import { SKILL_IDS } from "@/lib/skills";
@@ -32,8 +33,9 @@ function filtersFrom(q: Awaited<Search>): DashboardFilters {
 }
 
 export default async function Home({ searchParams }: { searchParams: Search }) {
-  const actor = await currentActor();
-  if (!actor) redirect("/login");
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  const { actor, idle } = session;
 
   // Null means org-wide access; an empty set means no access to legacy rows.
   let allowedSites: Set<string> | null = null;
@@ -78,6 +80,7 @@ export default async function Home({ searchParams }: { searchParams: Search }) {
 
   return (
     <div className="lg:flex">
+      <SessionIdleGuard initial={idle} />
       <Nav orgAdmin={actor.role === "ORG_ADMIN"} footer={status && <DataStatusBar status={status} variant="sidebar" />} />
       <div className="min-w-0 flex-1">
         {status && <DataStatusBar status={status} />}
