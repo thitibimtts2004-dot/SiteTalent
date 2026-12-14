@@ -17,6 +17,9 @@ export interface Worker extends Omit<WorkerInput, "contractor"> {
   contractor: string;
   status: WorkerStatus;
   pendingTransferId: string | null;
+  assignmentGeneration?: number; // Bumped only when a transfer is received.
+  hasPortrait?: boolean;
+  portraitVersion?: string;
   skills: Skills;
   assessedAt?: string;
   assessedBy?: string;
@@ -67,7 +70,7 @@ export interface Transfer {
   decisionReason?: string;
 }
 
-export type AuditAction = "CREATE" | "EDIT" | "ARCHIVE" | "ASSESS" | "TRANSFER_REQUEST" | "TRANSFER_ACCEPT" | "TRANSFER_RECEIVE" | "TRANSFER_REJECT" | "TRANSFER_CANCEL";
+export type AuditAction = "PHOTO_APPROVE" | "PROPOSAL_REJECT" | "CREATE" | "EDIT" | "ARCHIVE" | "ASSESS" | "TRANSFER_REQUEST" | "TRANSFER_ACCEPT" | "TRANSFER_RECEIVE" | "TRANSFER_REJECT" | "TRANSFER_CANCEL";
 export interface AuditEvent {
   id: string;
   kind: WorkerKind;

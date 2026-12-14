@@ -4,6 +4,7 @@ import { currentSession } from "@/lib/identity/session";
 import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
+import { assessmentEnabled } from "@/lib/assessment/availability";
 import Operations from "./ui";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +36,7 @@ export default async function OperationsPage() {
           <form action="/api/identity/logout" method="post"><button className="rounded border border-slate-300 px-3 py-2">ออกจากระบบ</button></form>
         </nav>
       </header>
-      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} />
+      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} assessmentTools={assessmentEnabled()} />
     </main>
   );
 }

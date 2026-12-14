@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { listWorkers } from "@/lib/data";
+import { SKILL_IDS } from "@/lib/skills";
 import { currentActor } from "@/lib/identity/session";
 import { assertProjectAccess, OpsError, type OpsActor, type OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
@@ -99,7 +100,7 @@ async function existingAssessmentBatch(actor: OpsActor, projectId: string, partR
     const code = normalizeRosterCode(w.code);
     if (!code || visited.has(code)) throw new OpsError(409, "ข้อมูลเดิมมีรหัสว่างหรือซ้ำ กรุณาตรวจรหัสให้ชัดก่อนนำเข้า");
     visited.add(code);
-    return { code, name: w.name, position: w.position, contractor: w.contractor, skills: w.skills };
+    return { code, name: w.name, position: w.position, contractor: w.contractor, skills: Object.fromEntries(SKILL_IDS.map(id=>[id,w.skills?.[id]??null])) };
   }).sort((a,b) => a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
   const count = Math.ceil(all.length / MAX_ROSTER_WORKBOOK_ROWS);
   if (part > count) throw new OpsError(400, "ไม่พบชุดข้อมูลที่เลือก");

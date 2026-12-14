@@ -8,7 +8,7 @@ if (os.environ.get("SITETALENT_OPS_TEST_MODE") != "memory"
     raise SystemExit("Run only in a credential-free copy with explicit memory mode.")
 ids=[f's{i:02}' for i in range(1,18)]
 inputs=[
- ('QA-001','ผู้ทดสอบอัลฟา','ไซต์ทดสอบ A','ทีมทดสอบ X','ช่าง A',{'s01':2,'s02':1}),
+ ('QA-001','ผู้ทดสอบอัลฟา','ไซต์ทดสอบ A','ทีมทดสอบ X','ช่าง A',{'s01':2,'s02':1,'s03':None}),
  ('QA-002','ผู้ทดสอบเบตา','ไซต์ทดสอบ A','ทีมทดสอบ X','ช่าง B',{'s01':1}),
  ('QA-003','ผู้ทดสอบแกมมา','ไซต์ทดสอบ B','ทีมทดสอบ Y','ช่าง A',{'s03':2}),
 ]
@@ -22,6 +22,7 @@ def roll(ws):
  for s in ids:
   c=Counter(w['skills'][s] for w in ws)
   summary[s]=dict(none=c[0],lvl1=c[1],lvl2=c[2])
+  if c[None]: summary[s]["pending"]=c[None]
  return summary
 def groups(key):
  result=[]

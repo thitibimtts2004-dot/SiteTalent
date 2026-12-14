@@ -20,12 +20,13 @@ import {
 } from "recharts";
 import { aggregate } from "@/lib/dashboard";
 import type { ClientWorker, DashboardFilters, GroupRow, SkillRow } from "@/lib/dashboard";
+import { compactSkillAt } from "@/lib/skillStatus";
 import { SKILLS, skillLabel } from "@/lib/skills";
 import { exportWorkersXlsx } from "@/lib/exportWorkers";
 
 const THAI = '"Noto Sans Thai", ui-sans-serif, system-ui, sans-serif';
 // mockup palette
-const C = { l2: "#E8722C", l1: "#EEC79A", l0: "#A9A9A9", accent: "#6C3BE0" };
+const C = { l2: "#E8722C", l1: "#EEC79A", l0: "#A9A9A9", lP: "#A78BFA", accent: "#6C3BE0" };
 const PASS = "#16a34a";
 const FAIL = "#dc2626";
 const THRESHOLD = 65; // target: % of people with ≥1 level-2 skill
@@ -42,7 +43,8 @@ const CLICKABLE = { cursor: "pointer" } as const;
 const LEVEL_NAMES = {
   l2: "ระดับ 2 (ทำได้ผ่านมาตรฐาน)",
   l1: "ระดับ 1 (ทำได้บางส่วน)",
-  l0: "ระดับ 0 (ยังทำไม่ได้)",
+  l0: "0 · ทำไม่ได้",
+  lP: "รอประเมิน",
 };
 
 type ScatterView = "site" | "contractor";
@@ -79,6 +81,8 @@ function Panel({
 }
 
 type BarLevel = keyof typeof LEVEL_NAMES;
+const LEVEL_LABELS_SHORT: Record<BarLevel,string> = {l0:"0 · ทำไม่ได้",l1:"ระดับ 1",l2:"ระดับ 2",lP:"รอประเมิน"};
+const GROUP_LEVELS = { p1:"l1", p0:"l0", pP:"lP" } as const;
 type TouchBarRow = {
   id: string;
   label: string;
@@ -109,7 +113,7 @@ function TouchBars({
         {levels.map((level) => (
           <span key={level} className="inline-flex items-center gap-1.5">
             <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: C[level] }} />
-            ระดับ {level.slice(1)}
+            {LEVEL_LABELS_SHORT[level]}
           </span>
         ))}
         <span className="text-slate-600">{scaleLabel}</span>
@@ -120,7 +124,7 @@ function TouchBars({
         <ul className="space-y-2">
           {rows.map((row) => {
             const active = selected === row.id;
-            const counts = row.segments.map(({ level, count }) => `ระดับ ${level.slice(1)} ${count} คน`).join(", ");
+            const counts = row.segments.map(({ level, count }) => `${LEVEL_LABELS_SHORT[level]} ${count} คน`).join(", ");
             return (
               <li key={row.id}>
                 <button
@@ -193,11 +197,12 @@ function StackedByGroup({
             { level: "l2", count: r.p2 },
             { level: "l1", count: r.p1 },
             { level: "l0", count: r.p0 },
+            { level: "lP", count: r.pP },
           ],
         }))}
         selected={selected}
         onSelect={onSelect}
-        levels={["l2", "l1", "l0"]}
+        levels={["l2", "l1", "l0", "lP"]}
         scaleLabel={`เส้นประ = เป้า ${THRESHOLD}%`}
         target={THRESHOLD}
       />
@@ -244,13 +249,13 @@ function StackedByGroup({
                 style={{ fontFamily: THAI, fontSize: 12, fontWeight: 600, fill: "#fff" }}
               />
             </Bar>
-            {(["p1", "p0"] as const).map((k) => (
+            {(["p1", "p0", "pP"] as const).map((k) => (
               <Bar
                 key={k}
                 dataKey={k}
-                name={k === "p1" ? LEVEL_NAMES.l1 : LEVEL_NAMES.l0}
+                name={LEVEL_NAMES[GROUP_LEVELS[k]]}
                 stackId="s"
-                fill={k === "p1" ? C.l1 : C.l0}
+                fill={C[GROUP_LEVELS[k]]}
                 style={CLICKABLE}
                 onClick={(d: { name?: string }) => d?.name && onSelect(d.name)}
               >
@@ -273,8 +278,8 @@ function StackedByGroup({
 }
 
 /** Skill labels a worker holds at `level`, decoded from the `sk` digits (SKILLS order). */
-function skillsAt(w: ClientWorker, level: 1 | 2): string[] {
-  return SKILLS.filter((_, i) => Number(w.sk?.[i] ?? 0) === level).map((s) => s.label);
+function skillsAt(w: ClientWorker, level: 0 | 1 | 2 | null): string[] {
+  return SKILLS.filter((_, i) => compactSkillAt(w.sk,i) === level).map((s) => s.label);
 }
 
 function SkillChips({ title, skills, cls }: { title: string; skills: string[]; cls: string }) {
@@ -489,9 +494,9 @@ export default function Dashboard({
   const skillName = filters.skill ? skillLabel(filters.skill) : null;
 
   // donut counts PEOPLE (each worker once, at their highest in-scope level)
-  const donutTotal = data.people.l0 + data.people.l1 + data.people.l2; // ignores the level filter
+  const donutTotal = data.people.l0 + data.people.l1 + data.people.l2 + data.people.lP; // ignores the level filter
   const share = (v: number) => (donutTotal === 0 ? 0 : (v / donutTotal) * 100);
-  const donut = (["l2", "l1", "l0"] as const)
+  const donut = (["l2", "l1", "l0", "lP"] as const)
     .map((k) => ({ key: k, name: LEVEL_NAMES[k], value: data.people[k], fill: C[k] }))
     .map((d) => ({ ...d, name: `${d.name} ${pct(share(d.value))}` }));
 
@@ -520,7 +525,7 @@ export default function Dashboard({
         filters.contractor && `ผู้รับเหมา ${filters.contractor}`,
         filters.position && `ตำแหน่ง ${filters.position}`,
         skillName && `ทักษะ ${skillName}`,
-        filters.level && `ระดับสูงสุด ${filters.level}`,
+        filters.level && LEVEL_NAMES[`l${filters.level}` as BarLevel],
         search.trim() && `ค้นหา "${search.trim()}"`,
       ].filter(Boolean);
       const d = new Date();
@@ -552,7 +557,7 @@ export default function Dashboard({
       key: "level",
       label: "ระดับสูงสุด",
       all: "ทุกระดับ",
-      options: (["2", "1", "0"] as const).map((v) => ({ value: v, label: LEVEL_NAMES[`l${v}`] })),
+      options: (["2", "1", "0", "P"] as const).map((v) => ({ value: v, label: LEVEL_NAMES[`l${v}`] })),
     },
   ];
   const active = selects.filter((s) => filters[s.key]);
@@ -633,7 +638,7 @@ export default function Dashboard({
                 {s.key === "skill"
                   ? skillName
                   : s.key === "level"
-                    ? LEVEL_NAMES[`l${filters.level}` as "l0" | "l1" | "l2"]
+                    ? LEVEL_NAMES[`l${filters.level}` as BarLevel]
                     : filters[s.key]}{" "}
                 ✕
               </button>
@@ -670,7 +675,7 @@ export default function Dashboard({
       </div>
 
       <p className="-mt-2 text-xs text-slate-500">
-        💡 <b>คลิกที่กราฟ</b> (ชิ้นวงกลม · แท่ง · จุด) เพื่อกรองทั้งหน้า คลิกซ้ำเพื่อยกเลิก · ทุกตัวเลขบนหน้านี้<b>นับเป็นคน</b> (1 คน = 1 นับ ตามระดับสูงสุดที่ทำได้) · เลือกทักษะ = นับระดับของทักษะนั้น ·
+        💡 <b>คลิกที่กราฟ</b> (ชิ้นวงกลม · แท่ง · จุด) เพื่อกรองทั้งหน้า คลิกซ้ำเพื่อยกเลิก · ทุกตัวเลขบนหน้านี้<b>นับเป็นคน</b> (1 คน = 1 นับ ตามระดับสูงสุดที่ประเมินแล้ว หรือรอประเมินถ้ายังไม่มีคะแนน) · เลือกทักษะ = นับระดับของทักษะนั้น ·
         กราฟรายทักษะนับซ้ำได้ เพราะ 1 คนทำได้หลายทักษะ
       </p>
 
@@ -847,9 +852,10 @@ export default function Dashboard({
                 <th role="columnheader" scope="col" className="px-3 py-2">ตำแหน่ง</th>
                 <th role="columnheader" scope="col" className="px-3 py-2">ไซต์</th>
                 <th role="columnheader" scope="col" className="px-3 py-2">ผรม.</th>
-                <th role="columnheader" scope="col" className="px-3 py-2 text-right">ระดับ 0</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 text-right">0 · ทำไม่ได้</th>
                 <th role="columnheader" scope="col" className="px-3 py-2 text-right">ระดับ 1</th>
                 <th role="columnheader" scope="col" className="px-3 py-2 text-right">ระดับ 2</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 text-right">รอประเมิน</th>
               </tr>
             </thead>
             <tbody role="rowgroup" className="block sm:table-row-group">
@@ -889,7 +895,7 @@ export default function Dashboard({
                         <span aria-hidden="true" className="mr-1 text-slate-600 sm:hidden">ผู้รับเหมา:</span>{w.contractor}
                       </td>
                       <td role="cell" className="mt-1 rounded bg-slate-100 px-1 py-1 text-center text-xs tabular-nums text-slate-700 sm:m-0 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm sm:text-slate-400">
-                        <span aria-hidden="true" className="mr-1 sm:hidden">ระดับ 0:</span>{w.l0}
+                        <span aria-hidden="true" className="mr-1 sm:hidden">ทำไม่ได้:</span>{w.l0}
                       </td>
                       <td role="cell" className="mt-1 rounded bg-amber-100 px-1 py-1 text-center text-xs tabular-nums sm:m-0 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm">
                         <span aria-hidden="true" className="mr-1 sm:hidden">ระดับ 1:</span>{w.l1}
@@ -897,11 +903,14 @@ export default function Dashboard({
                       <td role="cell" className="mt-1 rounded bg-orange-100 px-1 py-1 text-center text-xs font-medium tabular-nums text-orange-900 sm:m-0 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm sm:text-[#E8722C]">
                         <span aria-hidden="true" className="mr-1 sm:hidden">ระดับ 2:</span>{w.l2}
                       </td>
+                      <td role="cell" className="col-span-3 rounded bg-purple-50 px-1 py-1 text-center text-xs tabular-nums text-purple-900 sm:rounded-none sm:bg-transparent sm:px-3 sm:py-2 sm:text-right sm:text-sm">
+                        <span aria-hidden="true" className="mr-1 sm:hidden">รอประเมิน:</span>{w.lP ?? 0}
+                      </td>
                     </tr>
                     {open && (
                       <tr role="row" className="block rounded-b-lg border border-t-0 border-slate-200 bg-orange-50/40 sm:table-row sm:rounded-none sm:border-0">
                         <td role="cell" className="hidden sm:table-cell" />
-                        <td role="cell" colSpan={8} className="block space-y-2 px-3 pb-3 pt-1 sm:table-cell">
+                        <td role="cell" colSpan={9} className="block space-y-2 px-3 pb-3 pt-1 sm:table-cell">
                           <SkillChips
                             title={`${LEVEL_NAMES.l2} · ${w.l2}`}
                             skills={skillsAt(w, 2)}
@@ -912,6 +921,8 @@ export default function Dashboard({
                             skills={skillsAt(w, 1)}
                             cls="bg-[#EEC79A] text-slate-800"
                           />
+                          <SkillChips title={`${LEVEL_NAMES.l0} · ${w.l0}`} skills={skillsAt(w,0)} cls="bg-slate-100 text-slate-800" />
+                          {(w.lP ?? 0)>0&&<SkillChips title={`${LEVEL_NAMES.lP} · ${w.lP}`} skills={skillsAt(w,null)} cls="bg-purple-100 text-purple-900" />}
                         </td>
                       </tr>
                     )}
@@ -920,7 +931,7 @@ export default function Dashboard({
               })}
               {tableRows.length === 0 && (
                 <tr role="row" className="block sm:table-row">
-                  <td role="cell" colSpan={9} className="block px-3 py-6 text-center text-slate-500 sm:table-cell sm:text-slate-400">
+                  <td role="cell" colSpan={10} className="block px-3 py-6 text-center text-slate-500 sm:table-cell sm:text-slate-400">
                     ไม่พบข้อมูลตามเงื่อนไข
                   </td>
                 </tr>

@@ -20,7 +20,7 @@ export interface Worker {
   assessedDate: string;
   assessor: string;
   /** skillId ("s01".."s17") -> level */
-  skills: Record<string, SkillLevel>;
+  skills: Partial<Record<string, SkillLevel | null>>;
   totals: WorkerTotals;
 }
 
@@ -29,6 +29,7 @@ export interface SkillRollup {
   none: number;
   lvl1: number;
   lvl2: number;
+  pending?: number; // omitted on legacy summaries with no stored pending count
 }
 
 /** summary/overview */

@@ -170,7 +170,7 @@ const sk = aggregate(pw).bySkill;
 check("bySkill has 17 rows in order", sk.length === 17 && sk[0].id === "s01" && sk[16].id === "s17");
 check("s01 people 2/1/1", sk[0].l0 === 2 && sk[0].l1 === 1 && sk[0].l2 === 1);
 check("s02 people 1/2/1", sk[1].l0 === 1 && sk[1].l1 === 2 && sk[1].l2 === 1);
-check("each skill row sums to headcount", sk.every((r) => r.l0 + r.l1 + r.l2 === 4));
+check("each skill row sums to headcount", sk.every((r) => r.l0 + r.l1 + r.l2 + r.lP === 4));
 check("bySkill ignores the skill filter", aggregate(pw, { skill: "s01" }).bySkill[1].l1 === 2);
 check("bySkill honours the site filter", aggregate(pw, { site: "A" }).bySkill[0].l2 === 1 && aggregate(pw, { site: "A" }).bySkill[0].l0 === 1);
 check("bySkill label", sk[0].label === "งานปูน");
@@ -184,14 +184,23 @@ const full: Worker = {
   position: "ช่างไม้",
   assessedDate: "2026-09-01",
   assessor: "หัวหน้า",
-  skills: { s01: 2, s02: 1 },
+  skills: { s01: 2, s02: 1, s03: 0, s04: null },
   totals: { none: 10, lvl1: 5, lvl2: 2, total: 7, score: 9 },
 };
 const slim = slimWorker(full);
 check("slim keeps code+name", slim.code === "K1" && slim.name === "กิตติ");
-check("slim maps l0/l1/l2", slim.l0 === 10 && slim.l1 === 5 && slim.l2 === 2);
+check("slim derives explicit zeros and awaiting counts from individual values, not old totals", slim.l0 === 1 && slim.l1 === 1 && slim.l2 === 1 && slim.lP === 14);
 check("slim drops per-skill+assessor", !("skills" in slim) && !("assessor" in slim) && !("totals" in slim));
-check("slim encodes per-skill levels", slim.sk === "21" + "0".repeat(15));
+check("slim encodes per-skill levels", slim.sk === "210" + "-".repeat(14));
+
+
+const scoredZero = slimWorker({ ...full, code: "ZERO", skills: { s01: 0 } });
+const awaiting = slimWorker({ ...full, code: "WAIT", skills: { s01: null } });
+const v = aggregate([slim, scoredZero, awaiting], { skill: "s01" });
+check("pending is not counted in 0 in dashboard breakdowns", v.people.l0 === 1 && v.people.lP === 1 && v.bySkill[0].l0 === 1 && v.bySkill[0].lP === 1 && v.bySite[0].pP === 1);
+check("percent passing is still over all workers including pending", near(v.pctSkilled, (1/3)*100));
+check("0 and awaiting filters are disjoint", aggregate([scoredZero, awaiting], { level: "0" }).workers[0]?.code === "ZERO" &&
+  aggregate([scoredZero, awaiting], { level: "P" }).workers[0]?.code === "WAIT");
 
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exit(failures ? 1 : 0);

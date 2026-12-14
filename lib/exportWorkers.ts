@@ -6,6 +6,7 @@
  * selection) in the same order, plus each worker's per-skill levels.
  */
 import type { ClientWorker } from "./dashboard";
+import { compactSkillAt } from "./skillStatus";
 import { SKILLS } from "./skills";
 
 const FONT = "Tahoma"; // ships with Windows/Office and renders Thai cleanly
@@ -22,7 +23,7 @@ const FILL = {
 
 /** Skill labels a worker holds at `level`, decoded from the `sk` digits. */
 const skillsAt = (w: ClientWorker, level: number) =>
-  SKILLS.filter((_, i) => Number(w.sk?.[i] ?? 0) === level).map((s) => s.label);
+  SKILLS.filter((_, i) => compactSkillAt(w.sk,i) === level).map((s) => s.label);
 
 export async function exportWorkersXlsx(
   rows: ClientWorker[],
@@ -41,7 +42,7 @@ export async function exportWorkersXlsx(
     { header: "ตำแหน่ง", key: "position", width: 22 },
     { header: "ไซต์", key: "site", width: 24 },
     { header: "ผู้รับเหมา", key: "contractor", width: 32 },
-    { header: "ระดับ 0", key: "l0", width: 9 },
+    { header: "0 · ทำไม่ได้", key: "l0", width: 13 },
     { header: "ระดับ 1", key: "l1", width: 9 },
     { header: "ระดับ 2", key: "l2", width: 9 },
     { header: "รวมระดับ 1+2", key: "skilled", width: 12 },
@@ -67,7 +68,7 @@ export async function exportWorkersXlsx(
   sub.value =
     `ขอบเขต: ${opts.scopeText} · ${rows.length.toLocaleString()} คน · ` +
     `ส่งออกเมื่อ ${new Date().toLocaleString("th-TH")} · ` +
-    "ช่องรายทักษะ: 2 = ผ่านมาตรฐาน, 1 = ทำได้บางส่วน, 0 = ยังทำไม่ได้";
+    "ช่องรายทักษะ: 2 = ผ่านมาตรฐาน, 1 = ทำได้บางส่วน, 0 = ทำไม่ได้, ว่าง = รอประเมิน";
   sub.font = { name: FONT, size: 10, italic: true, color: { argb: "FF475569" } };
   sub.alignment = { indent: 1 };
 
@@ -87,7 +88,7 @@ export async function exportWorkersXlsx(
   // ── data rows ───────────────────────────────────────────────────────
   const thin = { style: "thin" as const, color: { argb: "FFE2E8F0" } };
   rows.forEach((w, idx) => {
-    const values: Record<string, string | number> = {
+    const values: Record<string, string | number | null> = {
       no: idx + 1,
       code: w.code,
       name: w.name,
@@ -101,7 +102,7 @@ export async function exportWorkersXlsx(
       skills2: skillsAt(w, 2).join(", ") || "-",
       skills1: skillsAt(w, 1).join(", ") || "-",
     };
-    SKILLS.forEach((s, i) => (values[s.id] = Number(w.sk?.[i] ?? 0)));
+    SKILLS.forEach((s, i) => (values[s.id] = compactSkillAt(w.sk,i)));
 
     const row = ws.getRow(HEADER_ROW + 1 + idx);
     columns.forEach((c, i) => (row.getCell(i + 1).value = values[c.key]));
@@ -120,8 +121,8 @@ export async function exportWorkersXlsx(
       if (key === "l2" || key === "skilled") cell.font = { name: FONT, size: 10, bold: true };
       // colour the per-skill level cells like the dashboard legend
       if (col > fixed.length) {
-        const lv = cell.value as number;
-        const argb = lv === 2 ? FILL.l2 : lv === 1 ? FILL.l1 : FILL.l0;
+        const lv = cell.value as number | null;
+        const argb = lv === 2 ? FILL.l2 : lv === 1 ? FILL.l1 : lv === 0 ? FILL.l0 : "FFF3E8FF";
         cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb } };
         if (lv === 2) cell.font = { name: FONT, size: 10, bold: true, color: { argb: "FFFFFFFF" } };
         if (lv === 0) cell.font = { name: FONT, size: 10, color: { argb: "FF94A3B8" } };

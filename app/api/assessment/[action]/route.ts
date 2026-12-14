@@ -1,0 +1,160 @@
+import { NextResponse } from "next/server";
+import { currentActor } from "@/lib/identity/session";
+import type { WorkerKind } from "@/lib/workforce/types";
+import { OpsError, assertProjectAccess } from "@/lib/ops-contract";
+import { opsStore } from "@/lib/ops-db";
+import { createWorker } from "@/lib/workforce/service";
+import { assessmentEnabled } from "@/lib/assessment/availability";
+import { MAX_PORTRAIT_UPLOAD, type AssessCredential, type ProposalType } from "@/lib/assessment/contracts";
+import { sanitizePortrait } from "@/lib/assessment/portrait";
+import {
+  decideProposal, issueAccess, listPending, previewGuest, proposeAdminPhoto, readPortrait, readProposedPortrait,
+  revokeAccess, submitGuest,
+} from "@/lib/assessment/service";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+type Ctx = { params: Promise<{ action: string }> };
+const privacy = {
+  "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Robots-Tag": "noindex, nofollow",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+const out = (body: unknown, status = 200) => NextResponse.json(body,{ status,headers:privacy });
+const photo = (buf: Buffer) => new Response(new Uint8Array(buf), { headers:{ ...privacy,"Content-Type":"image/jpeg" } });
+function error(e: unknown) {
+  return e instanceof OpsError ? out({error:e.message},e.status) : out({error:"ดำเนินการไม่ได้ กรุณาลองใหม่ภายหลัง"},500);
+}
+function origin(req: Request) {
+  if (req.headers.get("origin") !== (process.env.SITETALENT_AUTH_ORIGIN || new URL(req.url).origin)) {
+    throw new OpsError(403,"คำขอมาจากแหล่งที่ไม่ได้รับอนุญาต");
+  }
+}
+async function admin() {
+  const who = await currentActor();
+  if (!who) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
+  return who;
+}
+function str(raw: unknown,max: number) {
+  if (typeof raw !== "string" || raw.length > max) throw new OpsError(400,"รูปแบบข้อมูลไม่ถูกต้อง");
+  return raw.trim();
+}
+function kind(raw: unknown): WorkerKind {
+  if (raw !== "COMPANY" && raw !== "CONTRACTOR") throw new OpsError(400,"กรุณาเลือกประเภทแรงงาน");
+  return raw;
+}
+function credential(b: FormData | Record<string,unknown>): AssessCredential {
+  const get = (k: string) => b instanceof FormData ? b.get(k) : b[k];
+  return { kind:kind(get("kind")),code:str(get("code"),64),accessCode:str(get("accessCode"),80) };
+}
+function limited(req: Request,size: number) {
+  const length = req.headers.get("content-length");
+  if (!req.body || (length && (!/^\d+$/.test(length) || Number(length)>size))) {
+    throw new OpsError(413,"คำขอมีขนาดเกินกำหนด");
+  }
+  let read=0;
+  return new Response(req.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+    transform(chunk,controller) {
+      read+=chunk.byteLength;
+      if (read>size) throw new OpsError(413,"คำขอมีขนาดเกินกำหนด");
+      controller.enqueue(chunk);
+    },
+  })),{headers:{"Content-Type":req.headers.get("content-type")??""}});
+}
+async function json(req: Request): Promise<Record<string,unknown>> {
+  if (req.headers.get("content-type")?.split(";")[0] !== "application/json") throw new OpsError(415,"รูปแบบคำขอไม่ถูกต้อง");
+  try {
+    const value = await limited(req,16_384).json();
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    return value;
+  } catch(e) { if(e instanceof OpsError) throw e; throw new OpsError(400,"รูปแบบข้อมูลไม่ถูกต้อง"); }
+}
+async function form(req: Request) {
+  if (req.headers.get("content-type")?.split(";")[0] !== "multipart/form-data") throw new OpsError(415,"รูปแบบไฟล์ไม่ถูกต้อง");
+  try { return await limited(req,MAX_PORTRAIT_UPLOAD+16_384).formData(); }
+  catch(e) { if(e instanceof OpsError) throw e; throw new OpsError(400,"ไม่สามารถอ่านไฟล์ได้"); }
+}
+// Cheap limits per process. The capability above, not the untrusted proxy key, controls access.
+// A finite global budget also applies if an address changes or is missing.
+const attempts = new Map<string,number>();
+let windowStarted = 0;
+let total = 0;
+let activeDecodes = 0;
+function raiseLimit() { throw new OpsError(429,"มีคำขอจำนวนมาก กรุณารอสักครู่แล้วลองใหม่"); }
+function budget(req: Request) {
+  const now=Date.now();
+  if (now - windowStarted >= 60_000) {windowStarted=now;total=0;attempts.clear();}
+  const hint=(req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim()??"unknown").slice(0,64);
+  const count=attempts.get(hint)??0;
+  if (++total>120 || count>=30) raiseLimit();
+  attempts.set(hint,count+1);
+}
+async function cleanFile(value: FormDataEntryValue | null) {
+  if (value === null || (value instanceof File && !value.size && !value.name)) return undefined;
+  if (!(value instanceof File) || value.size>MAX_PORTRAIT_UPLOAD) throw new OpsError(413,"รูปต้องมีขนาดไม่เกิน 6 MB");
+  if (activeDecodes>=2) raiseLimit();
+  activeDecodes++;
+  try { return await sanitizePortrait(Buffer.from(await value.arrayBuffer())); }
+  finally { activeDecodes--; }
+}
+function parsedScores(form: FormData) {
+  try { return JSON.parse(str(form.get("skills")??"{}",1024)); }
+  catch { throw new OpsError(400,"คะแนนไม่ถูกต้อง"); }
+}
+
+export async function GET(req: Request,ctx: Ctx) {
+  if (!assessmentEnabled()) return out({error:"ยังไม่เปิดรับข้อเสนอประเมิน"},404);
+  try {
+    const who=await admin(), {action}=await ctx.params, q=new URL(req.url).searchParams;
+    if (action==="queue") return out(await listPending(who,str(q.get("projectId"),128),str(q.get("type"),12) as ProposalType));
+    if (action==="portrait") return photo(await readPortrait(who,{kind:kind(q.get("kind")),workerId:str(q.get("workerId"),128)}));
+    if (action==="pending-photo") return photo(await readProposedPortrait(who,str(q.get("id"),128),str(q.get("requestId"),60)));
+    return out({error:"ไม่พบคำสั่ง"},404);
+  } catch(e){ return error(e); }
+}
+export async function POST(req: Request,ctx: Ctx) {
+  if (!assessmentEnabled()) return out({error:"ยังไม่เปิดรับข้อเสนอประเมิน"},404);
+  try {
+    origin(req);
+    const {action}=await ctx.params;
+    if (action==="preview") {
+      budget(req);
+      return out(await previewGuest(credential(await json(req))));
+    }
+    if (action==="submit") {
+      budget(req);
+      const f=await form(req), ref=credential(f), hasFile=f.get("photo")!==null;
+      // Do not decode untrusted photos until the capability is checked. Submit rechecks atomically.
+      if (hasFile) await previewGuest(ref);
+      const result=await submitGuest(ref,{skills:parsedScores(f),note:f.get("note"),photo:await cleanFile(f.get("photo"))});
+      return out(result,201);
+    }
+    const who=await admin();
+    if (action==="admin-photo") {
+      const f=await form(req), raw=await cleanFile(f.get("photo"));
+      if (!raw) throw new OpsError(400,"กรุณาเลือกรูป");
+      return out(await proposeAdminPhoto(who,{kind:kind(f.get("kind")),workerId:str(f.get("workerId"),128)},raw),201);
+    }
+    if (action==="create-worker-photo") {
+      const f=await form(req), projectId=str(f.get("projectId"),128), category=kind(f.get("kind"));
+      assertProjectAccess(who,projectId);
+      const code=str(f.get("code"),64), name=str(f.get("name"),140), position=str(f.get("position"),100);
+      const contractor=category==="CONTRACTOR" ? str(f.get("contractor"),140) : undefined;
+      const picture=await cleanFile(f.get("photo"));
+      if (!picture) throw new OpsError(400,"กรุณาถ่ายรูปหรือเลือกรูป");
+      const worker=await createWorker(who,{kind:category,projectId,code,name,position,contractor},opsStore(),picture);
+      return out({worker,photoPending:true},201);
+    }
+    const b=await json(req);
+    if (action==="decide") {
+      if (b.decision!=="APPROVE" && b.decision!=="REJECT") throw new OpsError(400,"คำตัดสินไม่ถูกต้อง");
+      return out(await decideProposal(who,{id:str(b.id,128),requestId:str(b.requestId,60),decision:b.decision,skills:b.skills,note:b.note}));
+    }
+    const ref={kind:kind(b.kind),workerId:str(b.workerId,128)};
+    if (action==="issue") return out(await issueAccess(who,ref),201);
+    if (action==="revoke") return out(await revokeAccess(who,ref));
+    return out({error:"ไม่พบคำสั่ง"},404);
+  } catch(e){ return error(e); }
+}

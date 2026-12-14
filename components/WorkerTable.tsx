@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ChangeEvent } from "react";
 import type { Worker } from "@/lib/types";
+import { skillStatusLabel } from "@/lib/skillStatus";
 import { SKILLS } from "@/lib/skills";
 
 const PAGE = 50;
@@ -36,9 +37,9 @@ export default function WorkerTable({
       if (site && w.site !== site) return false;
       if (con && w.contractor !== con) return false;
       if (skill) {
-        const lv = w.skills[skill] ?? 0;
+        const lv = w.skills[skill];
         // level chosen → exact match · no level → any proficiency (>=1)
-        if (lvl ? lv !== Number(lvl) : lv < 1) return false;
+        if (lvl ? lv !== Number(lvl) : (lv == null || lv < 1)) return false;
       }
       if (
         s &&
@@ -114,7 +115,7 @@ export default function WorkerTable({
           ))}
         </select>
         <select
-          value={lvl}
+          value={lvl ?? "รอประเมิน"}
           onChange={onFilter(setLvl)}
           className={ctl}
           disabled={!skill}
@@ -183,13 +184,14 @@ export default function WorkerTable({
                   {w.contractor}
                 </td>
                 {SKILLS.map((s) => {
-                  const lvl = w.skills[s.id] ?? 0;
+                  const lvl = w.skills[s.id];
                   return (
                     <td key={s.id} className="px-1 py-1 text-center">
                       <span
-                        className={`inline-block h-6 w-6 rounded text-center leading-6 ${LVL[lvl]}`}
+                        className={`inline-block min-h-6 rounded px-1 text-center leading-6 ${lvl == null?"bg-purple-50 text-purple-900":LVL[lvl]}`}
+                        title={skillStatusLabel(lvl)}
                       >
-                        {lvl}
+                        {lvl ?? "รอประเมิน"}
                       </span>
                     </td>
                   );

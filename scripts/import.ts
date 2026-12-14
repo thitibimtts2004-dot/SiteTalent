@@ -20,6 +20,7 @@ loadEnvConfig(process.cwd()); // load .env + .env.local (same as Next) before an
 import * as XLSX from "xlsx";
 import { writeFileSync, readdirSync } from "node:fs";
 import { SKILLS, SKILL_IDS } from "../lib/skills";
+import { decodeWorkbookSkill } from "../lib/skillStatus";
 import {
   SHEET_NAME,
   FIRST_DATA_ROW,
@@ -76,16 +77,12 @@ function findWorkbook(): string {
   return `${DATA_DIR}/${f}`;
 }
 
-function toLevel(v: unknown): SkillLevel {
-  const n = typeof v === "number" ? v : parseInt(String(v ?? "0"), 10);
-  return n === 2 ? 2 : n === 1 ? 1 : 0;
-}
-
 const emptyRollup = (): SkillRollup => ({ none: 0, lvl1: 0, lvl2: 0 });
-function addLevel(r: SkillRollup, lvl: SkillLevel) {
+function addLevel(r: SkillRollup, lvl: SkillLevel | null | undefined) {
   if (lvl === 2) r.lvl2++;
   else if (lvl === 1) r.lvl1++;
-  else r.none++;
+  else if (lvl === 0) r.none++;
+  else r.pending = (r.pending ?? 0) + 1;
 }
 function newGroup(name: string): GroupRollup {
   return {
@@ -128,18 +125,16 @@ function build(): {
     const seq = row[META_COLS.seq];
     if (seq == null || String(seq).trim() === "" || isNaN(Number(seq))) continue;
 
-    const skills: Record<string, SkillLevel> = {};
+    const skills: Record<string, SkillLevel | null> = {};
     let none = 0, lvl1 = 0, lvl2 = 0, score = 0;
     SKILL_BASE_COLS.forEach((col, idx) => {
-      const raw = row[col];
-      const rawNum = typeof raw === "number" ? raw : parseInt(String(raw ?? "0"), 10);
-      if (![0, 1, 2].includes(rawNum)) domainViolations++;
-      const lvl = toLevel(raw);
+      const { level: lvl, valid } = decodeWorkbookSkill(row[col]);
+      if (!valid) domainViolations++;
       skills[SKILLS[idx].id] = lvl;
-      score += lvl;
+      score += lvl ?? 0;
       if (lvl === 2) lvl2++;
       else if (lvl === 1) lvl1++;
-      else none++;
+      else if (lvl === 0) none++;
     });
 
     workers.push({
@@ -210,9 +205,9 @@ function report(data: NormalizedData, domainViolations: number): boolean {
     ? pass("worker count = 1531")
     : fail(`worker count = ${overview.workers} (expected 1531)`);
 
-  // 2) decode sanity — no base cell outside {0,1,2} (finding #4)
+  // 2) decode sanity — nonblank base cells must be 0, 1 or 2.
   domainViolations === 0
-    ? pass("all skill cells in {0,1,2} (base-col decode ok)")
+    ? pass("all nonblank skill cells in {0,1,2} (base-col decode ok)")
     : fail(`${domainViolations} cells outside {0,1,2} — wrong column?`);
 
   // 3) per-site reconciliation vs known-good gather counts (finding #3)
@@ -232,9 +227,12 @@ function report(data: NormalizedData, domainViolations: number): boolean {
   const anchor = bySite.find((s) => s.workers === 381);
   if (anchor) {
     const r = anchor.bySkill["s01"];
-    r.none === 239 && r.lvl1 === 53 && r.lvl2 === 89
-      ? pass(`anchor ${anchor.name} งานปูน = ${r.none}/${r.lvl1}/${r.lvl2}`)
-      : fail(`anchor งานปูน = ${r.none}/${r.lvl1}/${r.lvl2} (expected 239/53/89)`);
+    // This old reference combined explicit zeros and empty cells. Reconcile
+    // that historical aggregate only; the stored statuses stay separate.
+    const oldCombined = r.none + (r.pending ?? 0);
+    oldCombined === 239 && r.lvl1 === 53 && r.lvl2 === 89
+      ? pass(`anchor ${anchor.name} งานปูน = ${oldCombined}/${r.lvl1}/${r.lvl2}`)
+      : fail(`anchor งานปูน = ${oldCombined}/${r.lvl1}/${r.lvl2} (expected 239/53/89)`);
   } else fail("no 381-worker site found for anchor check");
 
   console.log("  ระดับ2 per skill:");
@@ -316,11 +314,11 @@ export async function upsertFirestore(
 async function main() {
   const meta = parseArgs();
   const { data, domainViolations, sourceRef } = build();
+  const ok = report(data, domainViolations);
+  if (!ok) throw new Error("VALIDATION FAILED; no fixture or Firestore writes made");
   writeFileSync(OUT, JSON.stringify(data, null, 2), "utf-8");
   console.log(`Wrote ${OUT} (${data.workers.length} workers) · round=${meta.round} date=${meta.date} source=${meta.source}`);
-  const ok = report(data, domainViolations);
-  await upsertFirestore(data, meta, sourceRef).catch((e) => console.error("Firestore upsert failed:", e.message));
-  if (!ok) { console.error("\nVALIDATION FAILED"); process.exit(1); }
+  await upsertFirestore(data, meta, sourceRef);
   console.log("\nVALIDATION PASSED");
 }
 

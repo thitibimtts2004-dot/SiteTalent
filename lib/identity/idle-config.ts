@@ -9,3 +9,5 @@ export type IdleState = {
   nextWriteAt: number;
   checkedAt: number;
 };
+
+export const IDLE_REASON = { param: "reason", value: "session-idle" } as const;

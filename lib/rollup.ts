@@ -21,10 +21,11 @@ export type Rollups = Pick<
 >;
 
 const emptyRollup = (): SkillRollup => ({ none: 0, lvl1: 0, lvl2: 0 });
-function addLevel(r: SkillRollup, lvl: SkillLevel) {
+function addLevel(r: SkillRollup, lvl: SkillLevel | null | undefined) {
   if (lvl === 2) r.lvl2++;
   else if (lvl === 1) r.lvl1++;
-  else r.none++;
+  else if (lvl === 0) r.none++;
+  else r.pending = (r.pending ?? 0) + 1;
 }
 function newGroup(name: string): GroupRollup {
   return {

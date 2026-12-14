@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { OpsError, assertProjectAccess, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore } from "../ops-db";
+import { ASSESSMENT_PROPOSALS, assessmentSlot } from "../assessment/queue-key";
+import type { Proposal } from "../assessment/contracts";
+import { assessmentCandidate, encodePortrait, writePhotoProposal } from "../assessment/photo-stage";
 import { SKILL_IDS } from "../skills";
 import type {
   AuditAction, AuditEvent, ImportApplyRequest, ImportIssue, ImportPreview, ImportRequest,
@@ -113,16 +116,23 @@ export async function getHistory(actor: OpsActor, ref: WorkerRef, db = opsStore(
   const rows = await db.list<AuditEvent>(AUDIT, { kind: w.kind, workerId: w.id });
   return rows.filter((r) => canAccess(actor, r.projectId)).sort((a, b) => b.at.localeCompare(a.at) || b.revision - a.revision || a.id.localeCompare(b.id));
 }
-export async function createWorker(actor: OpsActor, input: WorkerInput & { kind: WorkerKind; projectId: string }, db = opsStore()) {
+export async function createWorker(
+  actor: OpsActor,
+  input: WorkerInput & { kind: WorkerKind; projectId: string },
+  db = opsStore(),
+  sanitizedPortrait?: Buffer,
+) {
   const row = cleanInput(input.kind, input);
   const name = bucket(input.kind);
   assertProjectAccess(actor, safeId(input.projectId));
+  const portrait = sanitizedPortrait ? encodePortrait(sanitizedPortrait) : null;
   return db.run(async (tx) => {
     await findProject(tx, input.projectId, true);
     const at = now(), w = newWorker(input.kind, input.projectId, row, at);
     if (await tx.get(name, w.id)) fail(409, "รหัสแรงงานนี้มีอยู่แล้วในประเภทเดียวกัน");
     tx.set(name, w.id, w);
-    event(tx, actor, w, "CREATE", at, { source: "FORM" });
+    event(tx, actor, w, "CREATE", at, { source: "FORM", ...(portrait ? { portraitPending:true } : {}) });
+    if (portrait) writePhotoProposal(tx,{...assessmentCandidate(w,"PHOTO","ADMIN",""),portraitVersion:""},portrait);
     return w;
   });
 }
@@ -253,7 +263,14 @@ export async function createTransfer(actor: OpsActor, req: WorkerRef & { destina
     const w = await readWorker(tx, actor, req);
     assertCurrent(w, req.expectedRevision);
     if (w.projectId === destination) fail(400, "เลือกโครงการปลายทางต่างจากต้นทาง");
-    await Promise.all([findProject(tx, w.projectId, true), findProject(tx, destination, true)]);
+    const [, , score, photo] = await Promise.all([
+      findProject(tx,w.projectId,true), findProject(tx,destination,true),
+      tx.get<Proposal>(ASSESSMENT_PROPOSALS,assessmentSlot(w,"SKILLS")),
+      tx.get<Proposal>(ASSESSMENT_PROPOSALS,assessmentSlot(w,"PHOTO")),
+    ]);
+    const waiting = [score,photo].flatMap(p => p?.status === "PENDING" && p.generation === (w.assignmentGeneration ?? 0)
+      ? [p.type === "SKILLS" ? "คะแนนทักษะ" : "รูปแรงงาน"] : []);
+    if (waiting.length) fail(409,`ยังสร้างใบโอนไม่ได้: มีข้อเสนอ${waiting.join("และ")}รอตรวจ กรุณาอนุมัติหรือไม่รับใน “ตรวจข้อเสนอประเมิน” ของโครงการต้นทางก่อน`);
     const at = now(), id = randomUUID();
     const t: Transfer = {
       id, kind: w.kind, workerId: w.id, workerCode: w.code, workerName: w.name,
@@ -295,7 +312,8 @@ export async function decideTransfer(actor: OpsActor, req: { transferId: string;
     const at = now(), accepted = req.decision === "ACCEPT";
     const status = accepted ? "ACCEPTED" : req.decision === "REJECT" ? "REJECTED" : "CANCELLED";
     const t: Transfer = { ...old, status, decidedAt: at, decidedBy: actor.id, ...(decisionReason ? { decisionReason } : {}) };
-    const changed = next(w, { projectId: accepted ? t.destinationProjectId : w.projectId, pendingTransferId: null }, at);
+    const changed = next(w, { projectId: accepted ? t.destinationProjectId : w.projectId, pendingTransferId: null,
+      ...(accepted ? { assignmentGeneration: (w.assignmentGeneration ?? 0) + 1 } : {}) }, at);
     tx.set(bucket(w.kind), w.id, changed);
     tx.set(TRANSFERS, id, t);
     const details = { transferId: id, sourceProjectId: old.sourceProjectId, destinationProjectId: old.destinationProjectId, reason: decisionReason };
@@ -320,3 +338,5 @@ export async function saveAssessment(actor: OpsActor, req: WorkerRef & { skills:
     return w;
   });
 }
+
+export { bucket as workforceBucket, event as recordWorkerEvent };
