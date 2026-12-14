@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createWorkforceReadCache, workforceReadAction } from "@/lib/workforce-read-cache";
 import { SKILLS } from "@/lib/skills";
 import type { AuditEvent, ImportPreview, Skills, Transfer, Worker, WorkerKind } from "@/lib/workforce/types";
 
@@ -9,6 +10,7 @@ type Tab = WorkerKind | "TRANSFERS";
 type ImportMode = "WORKBOOK" | "LEGACY";
 type Preview = ImportPreview & { part?: number; parts?: number; total?: number; sourceVersion?: string };
 type Dialog = { mode: "ADD" | "EDIT" | "ARCHIVE" | "TRANSFER" | "SKILL" | "HISTORY"; worker?: Worker };
+const workforceTabs: readonly WorkerKind[] = ["COMPANY", "CONTRACTOR"];
 const kindName: Record<WorkerKind,string> = { COMPANY: "แรงงานบริษัท", CONTRACTOR: "แรงงานผู้รับเหมา" };
 const transferName: Record<Transfer["status"],string> = {
   PENDING_RECEIPT: "รอปลายทางรับ", ACCEPTED: "รับเข้าแล้ว", REJECTED: "ปลายทางไม่รับ", CANCELLED: "ยกเลิกแล้ว",
@@ -24,10 +26,14 @@ const thDate = (at?: string) => at ? new Intl.DateTimeFormat("th-TH", {
 }).format(new Date(at)) : "—";
 const stat = (v: number | null | undefined) => skillName[String(v ?? "-") as keyof typeof skillName] ?? "ยังไม่ประเมิน";
 
-async function api<T>(action: string, opt?: RequestInit): Promise<T> {
+class WorkforceApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function request<T>(action: string, opt?: RequestInit): Promise<T> {
   const res = await fetch("/api/workforce/" + action, { cache: "no-store", ...opt });
-  const body = await res.json() as T & { error?:string; details?:string[] };
-  if (!res.ok) throw new Error([body.error || "ดำเนินการไม่ได้", ...(body.details ?? []).slice(0,8)].join("\n"));
+  const body = await res.json().catch(() => null) as (T & { error?:string; details?:string[] }) | null;
+  if (!res.ok || body === null) throw new WorkforceApiError(res.status, [body?.error || "ดำเนินการไม่ได้", ...(body?.details ?? []).slice(0,8)].join("\n"));
   return body;
 }
 const json = (body: unknown): RequestInit => ({ method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body) });
@@ -53,14 +59,14 @@ export default function Operations({ projects, managed }: { projects:Project[]; 
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
   const [search,setSearch]=useState("");
-  const [workers,setWorkers]=useState<Worker[]>([]);
-  const [orders,setOrders]=useState<Transfer[]>([]);
+  const [readCache]=useState(() => createWorkforceReadCache<Worker[]|Transfer[]>());
+  const [snapshot,setSnapshot]=useState<{action:string;value:Worker[]|Transfer[]}|null>(null);
   const [dialog,setDialog]=useState<Dialog|null>(null);
   const [skills,setSkills]=useState<Skills>({});
   const [history,setHistory]=useState<AuditEvent[]>([]);
   const [historyLoaded,setHistoryLoaded]=useState(false);
   const [busy,setBusy]=useState(false);
-  const [loading,setLoading]=useState(false);
+  const [pendingRead,setLoading]=useState(false);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [revision,setRevision]=useState(0);
@@ -76,21 +82,56 @@ export default function Operations({ projects, managed }: { projects:Project[]; 
   const category:WorkerKind=tab==="TRANSFERS"?"COMPANY":tab;
   const project=managed.find(p=>p.id===projectId);
   const name=(id:string)=>projects.find(p=>p.id===id)?.name ?? id;
-  const refresh=()=>setRevision(n=>n+1);
+  const loadAction=projectId ? workforceReadAction(tab==="TRANSFERS"
+    ? { projectId, panel: tab }
+    : { projectId, panel: tab, archived }) : "";
+  const value=snapshot?.action===loadAction ? snapshot.value : undefined;
+  // A new scope is pending even during the render before its effect begins.
+  const loading=pendingRead || (!!loadAction && value===undefined && !error);
+  const workers=useMemo(() => tab==="TRANSFERS" ? [] : (value as Worker[] | undefined) ?? [], [tab,value]);
+  const orders=tab==="TRANSFERS" ? (value as Transfer[] | undefined) ?? [] : [];
+  const refresh=()=>{
+    readCache.clear(); setSnapshot(null); setLoading(Boolean(loadAction));
+    setRevision(n=>n+1);
+  };
   const resetPreview=()=>{setPreview(null);setSelected([]);setReason("");};
   const closeImport=()=>{setImportMode(null);setFile(null);setPart(1);resetPreview();};
+  const api=useCallback(async <T,>(action:string,opt?:RequestInit):Promise<T> => {
+    try{return await request<T>(action,opt);}
+    catch(error){
+      if(error instanceof WorkforceApiError && (error.status===401 || error.status===403)){
+        readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);
+        setDialog(null);setDecision(null);setSkills({});setLoading(false);
+      }
+      throw error;
+    }
+  },[readCache]);
   useEffect(() => {
-    if (!projectId) return;
-    const ctl=new AbortController();
-    setLoading(true);setError("");setWorkers([]);setOrders([]);
-    const q=new URLSearchParams({projectId,kind:category,...(archived?{archive:"yes"}:{})});
-    const task=tab==="TRANSFERS"
-      ? api<Transfer[]>("transfers?"+q,{signal:ctl.signal}).then(value=>{if(!ctl.signal.aborted)setOrders(value);})
-      : api<Worker[]>("roster?"+q,{signal:ctl.signal}).then(value=>{if(!ctl.signal.aborted)setWorkers(value);});
-    task.catch(e=>{if(!ctl.signal.aborted)setError(e.message);})
-      .finally(()=>{if(!ctl.signal.aborted)setLoading(false);});
-    return ()=>ctl.abort();
-  },[projectId,category,archived,tab,revision]);
+    const discard=()=>{readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);setDialog(null);setDecision(null);setSkills({});};
+    // A normal sign-out/full navigation discards private data; do not reuse a
+    // history-restored page after a browser back/forward-cache transition.
+    const onRestore=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};
+    window.addEventListener("pagehide",discard);
+    window.addEventListener("pageshow",onRestore);
+    return ()=>{
+      readCache.clear();
+      window.removeEventListener("pagehide",discard);
+      window.removeEventListener("pageshow",onRestore);
+    };
+  },[readCache]);
+  useEffect(() => {
+    if (!loadAction) {setLoading(false);return;}
+    let current=true;
+    setError("");
+    const cached=readCache.peek(loadAction);
+    if(cached!==undefined){setSnapshot({action:loadAction,value:cached});setLoading(false);return;}
+    setLoading(true);setSnapshot(null);
+    void readCache.read(loadAction,signal=>api<Worker[]|Transfer[]>(loadAction,{signal}))
+      .then(value=>{if(current)setSnapshot({action:loadAction,value});})
+      .catch(e=>{if(current&&e?.name!=="AbortError")setError(e instanceof Error?e.message:"ดำเนินการไม่ได้");})
+      .finally(()=>{if(current)setLoading(false);});
+    return ()=>{current=false;};
+  },[loadAction,revision,api,readCache]);
 
   const shown=useMemo(()=>{
     const q=search.trim().toLocaleLowerCase("th");
@@ -105,8 +146,9 @@ export default function Operations({ projects, managed }: { projects:Project[]; 
     finally{setBusy(false);}
   };
   const selectPage=(next:Tab,id=projectId)=>{
-    setNotice("");setError("");setLoading(true);setWorkers([]);setOrders([]);
-    setTab(next);setProjectId(id);setSearch("");setDialog(null);setDecision(null);closeImport();refresh();
+    if(next===tab && id===projectId)return;
+    setNotice("");setError("");setLoading(true);
+    setTab(next);setProjectId(id);setSearch("");setDialog(null);setDecision(null);closeImport();
   };
   const open=(mode:Dialog["mode"],worker?:Worker)=>{
     setError("");setDialog({mode,worker});
@@ -159,6 +201,26 @@ export default function Operations({ projects, managed }: { projects:Project[]; 
     setNotice(`เพิ่ม ${result.added} · คงเดิม ${result.unchanged} · เก็บเข้าประวัติ ${result.archived}${next ? " · ตรวจชุดถัดไปก่อนยืนยัน" : ""}`);
   });
 
+  const navigationId=useId();
+  const lastRosterTab=useRef<WorkerKind>("COMPANY");
+  const rosterButtons=useRef<Partial<Record<WorkerKind,HTMLButtonElement | null>>>({});
+  const [focusKind,setFocusKind]=useState<WorkerKind>("COMPANY");
+  const openRoster=(next:WorkerKind)=>{
+    lastRosterTab.current=next;
+    setFocusKind(next);
+    if(tab!==next) selectPage(next);
+  };
+  const moveTabFocus=(e:KeyboardEvent<HTMLButtonElement>,current:WorkerKind)=>{
+    let next:WorkerKind;
+    if(e.key==="Home") next="COMPANY";
+    else if(e.key==="End") next="CONTRACTOR";
+    else if(e.key==="ArrowLeft"||e.key==="ArrowRight") next=current==="COMPANY"?"CONTRACTOR":"COMPANY";
+    else return;
+    e.preventDefault();
+    rosterButtons.current[next]?.focus();
+  };
+  const tabId=(kind:WorkerKind)=>`${navigationId}-tab-${kind}`;
+  const panelId=(kind:WorkerKind)=>`${navigationId}-panel-${kind}`;
   const showOrders=(items:Transfer[],direction:"incoming"|"outgoing")=>(
     <div className="space-y-3">
       <h3 className="font-semibold">{direction==="incoming"?"งานเข้าที่ต้องรับ":"ใบงานที่ส่งออก"}</h3>
@@ -184,32 +246,59 @@ export default function Operations({ projects, managed }: { projects:Project[]; 
   if(managed.length===0)return <p className="rounded-xl border bg-white p-5 text-slate-700">บัญชีนี้ยังไม่มีโครงการที่เปิดใช้งาน กรุณาให้ผู้ดูแลส่วนกลางกำหนดสิทธิ์ก่อน</p>;
   return (
     <div className="space-y-4">
-      <section className="rounded-xl border border-slate-200 bg-white p-4" aria-label="ขอบเขตงาน">
-        <Field label="โครงการก่อสร้าง"><select className={field} value={projectId} onChange={e=>selectPage(tab,e.target.value)} disabled={busy}>
-          {managed.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
-        </select></Field>
-        <div className="mt-3 flex flex-wrap gap-2" aria-label="ประเภทงาน">
-          {(["COMPANY","CONTRACTOR","TRANSFERS"] as Tab[]).map(v=><button key={v} disabled={busy}
-            aria-pressed={tab===v} className={tab===v?primary:secondary} onClick={()=>selectPage(v)}>
-            {v==="TRANSFERS"?"ใบงานรับโอน":kindName[v]}
-          </button>)}
+      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="ขอบเขตงาน">
+        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+          <Field label="โครงการก่อสร้าง"><select className={field} value={projectId} onChange={e=>selectPage(tab,e.target.value)} disabled={busy}>
+            {managed.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></Field>
+          <button type="button" className={secondary} onClick={refresh} disabled={busy||loading}
+            aria-describedby={`${navigationId}-refresh-help`}>รีเฟรชข้อมูล</button>
+          <p id={`${navigationId}-refresh-help`} className="text-xs text-slate-600 sm:col-span-2">
+            หากมีคนอื่นเพิ่งแก้ไขข้อมูลหรือรับโอน กดรีเฟรชเพื่อดูข้อมูลล่าสุด
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-4" role="group" aria-label="พื้นที่ทำงาน">
+          <button type="button" disabled={busy} id={`${navigationId}-roster-switch`} aria-pressed={tab!=="TRANSFERS"}
+            aria-controls={`${navigationId}-roster-area`} className={tab!=="TRANSFERS"?primary:secondary}
+            onClick={()=>{if(tab==="TRANSFERS")openRoster(lastRosterTab.current);}}>ทะเบียนแรงงาน</button>
+          <button type="button" disabled={busy} id={`${navigationId}-transfer-switch`} aria-pressed={tab==="TRANSFERS"}
+            aria-controls={`${navigationId}-transfer-area`} className={tab==="TRANSFERS"?primary:secondary}
+            onClick={()=>{if(tab!=="TRANSFERS")selectPage("TRANSFERS");}}>ใบงานรับโอน</button>
         </div>
       </section>
       {notice&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
       {error&&!dialog&&!decision&&<p role="alert" className="whitespace-pre-line rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {loading&&<p role="status" className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">กำลังโหลดข้อมูล…</p>}
-      {tab==="TRANSFERS"?<section className="grid gap-4 md:grid-cols-2" aria-label="ใบงานโอนย้าย">
-        {showOrders(incoming,"incoming")}{showOrders(outgoing,"outgoing")}
-      </section>:<>
+      <section id={`${navigationId}-transfer-area`} aria-labelledby={`${navigationId}-transfer-switch`} hidden={tab!=="TRANSFERS"}>
+        {tab==="TRANSFERS"&&<div className="grid gap-4 md:grid-cols-2">
+          {showOrders(incoming,"incoming")}{showOrders(outgoing,"outgoing")}
+        </div>}
+      </section>
+      <section id={`${navigationId}-roster-area`} aria-labelledby={`${navigationId}-roster-switch`} hidden={tab==="TRANSFERS"} className="space-y-4">
+        <div role="tablist" aria-label="ประเภททะเบียนแรงงาน"
+          className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 sm:max-w-xl">
+          {workforceTabs.map(kind=><button key={kind} type="button" role="tab" id={tabId(kind)} aria-controls={panelId(kind)}
+            aria-selected={tab===kind} tabIndex={focusKind===kind?0:-1} disabled={busy}
+            ref={node=>{rosterButtons.current[kind]=node;}}
+            onFocus={()=>setFocusKind(kind)} onKeyDown={e=>moveTabFocus(e,kind)} onClick={()=>openRoster(kind)}
+            className={baseButton+" w-full px-2 "+(tab===kind
+              ?"bg-white text-purple-800 shadow-sm ring-1 ring-purple-600"
+              :"text-slate-700 hover:bg-white/70")}>
+            {kindName[kind]}
+          </button>)}
+        </div>
+        {workforceTabs.map(kind=><div key={kind} role="tabpanel" id={panelId(kind)} aria-labelledby={tabId(kind)}
+          hidden={tab!==kind} tabIndex={0} className="space-y-4 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600">
+        {tab===kind&&<>
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
             <button className={primary} onClick={()=>open("ADD")}>เพิ่มรายคน</button>
             <a className={secondary} href={`/api/workforce/template?kind=${category}`}>ดาวน์โหลดเทมเพลต Excel</a>
             <button className={secondary} onClick={()=>{closeImport();setImportMode("WORKBOOK");setError("");}}>นำเข้าจาก Excel</button>
             {category==="CONTRACTOR"&&project?.hasLegacy&&<button className={secondary} onClick={()=>{closeImport();setImportMode("LEGACY");setError("");}}>ตรวจรายชื่อและทักษะจากระบบเดิม</button>}
           </div>
-          <div className="mt-3 flex flex-wrap items-end gap-3">
+          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="min-w-0 flex-1"><Field label="ค้นหาในทะเบียน"><input className={field} value={search} onChange={e=>setSearch(e.target.value)} placeholder="ชื่อ รหัส ตำแหน่ง หรือผู้รับเหมา"/></Field></div>
             <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> รวมรายชื่อเก็บถาวร</label>
           </div>
@@ -279,7 +368,9 @@ export default function Operations({ projects, managed }: { projects:Project[]; 
             })}
           </div>
         </section>
-      </>}
+        </>}
+        </div>)}
+      </section>
       {dialog&&<Sheet close={()=>{if(!busy){setDialog(null);setError("");}}} title={({
         ADD:"เพิ่มแรงงานรายคน",EDIT:"แก้ไขรายชื่อ",ARCHIVE:"ยืนยันเก็บเข้าประวัติ",TRANSFER:"สร้างใบงานโอนย้าย",
         SKILL:"ทักษะปัจจุบันและการประเมิน",HISTORY:"ประวัติรายการ",

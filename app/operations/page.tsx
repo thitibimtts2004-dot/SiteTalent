@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { currentActor } from "@/lib/identity/session";
+import { currentSession } from "@/lib/identity/session";
+import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import Operations from "./ui";
@@ -8,8 +9,9 @@ import Operations from "./ui";
 export const dynamic = "force-dynamic";
 
 export default async function OperationsPage() {
-  const actor = await currentActor();
-  if (!actor) redirect("/login");
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  const { actor, idle } = session;
   const active = (await opsStore().list<OpsProject>("projects", { active: true }))
     .sort((a,b) => a.name.localeCompare(b.name,"th"));
   // Other project names and IDs are needed solely to select a transfer destination.
@@ -19,6 +21,7 @@ export default async function OperationsPage() {
   }));
   return (
     <main className="mx-auto w-full max-w-6xl space-y-5 px-4 py-5 sm:px-7">
+      <SessionIdleGuard initial={idle} />
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm font-semibold text-purple-700">SiteTalent</p>
@@ -32,7 +35,7 @@ export default async function OperationsPage() {
           <form action="/api/identity/logout" method="post"><button className="rounded border border-slate-300 px-3 py-2">ออกจากระบบ</button></form>
         </nav>
       </header>
-      <Operations projects={options} managed={managed} />
+      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} />
     </main>
   );
 }

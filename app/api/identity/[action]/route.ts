@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { OpsError } from "@/lib/ops-contract";
 import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
 import {
-  changePassword, claimOwnerSetup, login, normalizeEmail, register, revokeToken, saveAccount, saveProject,
+  changePassword, claimOwnerSetup, login, normalizeEmail, register, revokeToken, saveAccount, saveProject, recordSessionActivity,
   SESSION_SECONDS, takeAttempt, type AccountStatus,
 } from "@/lib/identity/service";
 
@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 const redirects: Record<string, string> = {
   login:"/login", register:"/register", logout:"/account", password:"/account",
   "owner-setup":"/setup-owner",
-  "project-save":"/accounts", "user-save":"/accounts",
+  "project-save":"/accounts", "user-save":"/accounts", activity:"/login",
 };
 
 async function smallForm(request: NextRequest) {
@@ -38,7 +38,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
   let expectedOrigin: string;
   try { expectedOrigin=new URL(rawOrigin).origin; } catch { return new NextResponse(null,{status:500}); }
-  if (request.headers.get("origin")!==expectedOrigin) return new NextResponse(null,{status:403});
+  if (request.headers.get("origin")!==expectedOrigin) return new NextResponse(null,{status:403,headers:{"Cache-Control":"private, no-store"}});
   const insecureSynthetic=process.env.SITETALENT_OPS_TEST_MODE==="memory" &&
     /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(expectedOrigin);
   const cookieAttrs={httpOnly:true,secure:!insecureSynthetic,sameSite:"lax" as const,path:"/"};
@@ -52,6 +52,15 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   try {
     const form=await smallForm(request);
     const get=(k:string)=>form.get(k)??"";
+    if (action==="activity") {
+      const headers={"Cache-Control":"private, no-store"};
+      const token=request.cookies.get(SESSION_COOKIE)?.value;
+      const age=get("ageMs");
+      if (!/^\d{1,5}$/.test(age)) return NextResponse.json({ error:"ข้อมูลกิจกรรมไม่ถูกต้อง" },{status:400,headers});
+      const idle=token ? await recordSessionActivity(token,Number(age)) : null;
+      return idle ? NextResponse.json(idle,{headers})
+        : NextResponse.json({ error:"เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" },{status:401,headers});
+    }
     if (action==="owner-setup") {
       if (get("password")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านทั้งสองช่องไม่ตรงกัน");
       await claimOwnerSetup(get("token"),get("password"));
@@ -94,6 +103,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     await saveAccount(user,{userId:get("userId"),status:get("status") as AccountStatus,projectIds:form.getAll("projectIds")});
     return redirect("/accounts","notice","บันทึกสิทธิ์บัญชีแล้ว");
   } catch (e) {
+    if (action==="activity") return NextResponse.json({error:"ตรวจสอบเซสชันไม่ได้"},{status:e instanceof OpsError ? e.status : 503,headers:{"Cache-Control":"private, no-store"}});
     const message=e instanceof OpsError ? e.message : "ไม่สามารถดำเนินการได้ กรุณาลองใหม่หรือติดต่อผู้ดูแลระบบ";
     return redirect(redirects[action],"error",message);
   }

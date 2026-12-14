@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore } from "../ops-db";
+import { ACTIVITY_MAX_AGE_MS, ACTIVITY_WRITE_MS, SESSION_IDLE_MS, type IdleState } from "./idle-config";
 
 const USERS = "identityUsers";
 const SESSIONS = "identitySessions";
@@ -13,7 +14,14 @@ const LOGIN_ERROR = "อีเมลหรือรหัสผ่านไม�
 export type AccountStatus = "PENDING" | "ACTIVE" | "DISABLED";
 export type AccountSummary = OpsActor & { status: AccountStatus; requestedProjectId: string };
 type Account = AccountSummary & { passwordHash: string; authVersion: number };
-type LoginSession = { userId: string; authVersion: number; expiresAt: number };
+type LoginSession = {
+  userId: string;
+  authVersion: number;
+  expiresAt: number;
+  activityId: string;
+  lastActivityAt: number;
+  lastActivityWriteAt: number;
+};
 type Attempt = { startedAt: number; count: number };
 type BootMarker = { userId: string };
 type OwnerSetup = { email: string; tokenHash: string; expiresAt: number; consumedAt?: number };
@@ -150,27 +158,80 @@ export async function login(input:{email:string;password:string}, store: AuthSto
     throw new OpsError(401, LOGIN_ERROR);
   }
   const token = randomBytes(32).toString("base64url");
+  const activityId = randomBytes(16).toString("hex");
   await store.run(async (tx) => {
     const current = await tx.get<Account>(USERS, id);
     if (!current || current.status !== "ACTIVE" || current.authVersion !== original.authVersion) {
       throw new OpsError(401, LOGIN_ERROR);
     }
-    const session: LoginSession = { userId:id, authVersion:current.authVersion, expiresAt:Date.now() + SESSION_SECONDS*1000 };
+    const now = Date.now();
+    const session: LoginSession = {
+      userId:id, authVersion:current.authVersion, expiresAt:now + SESSION_SECONDS * 1000,
+      activityId, lastActivityAt:now, lastActivityWriteAt:now,
+    };
     tx.set(SESSIONS, digest(token), session);
     tx.set(THROTTLE, digest(`login:${email}`), { startedAt:Date.now(), count:0 });
   });
   return token;
 }
-export async function actorFromToken(token: string, store: AuthStore = opsStore()): Promise<OpsActor|null> {
+function sessionIdleState(s: LoginSession | null, now: number): IdleState | null {
+  if (!s || !Number.isSafeInteger(s.expiresAt) || !Number.isSafeInteger(s.lastActivityAt) ||
+      !Number.isSafeInteger(s.lastActivityWriteAt) || s.lastActivityAt <= 0 ||
+      typeof s.activityId !== "string" || !/^[a-f0-9]{32}$/.test(s.activityId)) {
+    // Pre-release sessions have no provable last activity. Reject and require a new login.
+    return null;
+  }
+  const idleExpiresAt = Math.min(s.expiresAt, s.lastActivityAt + SESSION_IDLE_MS);
+  return idleExpiresAt > now ? {
+    activityId:s.activityId, idleExpiresAt, nextWriteAt:s.lastActivityWriteAt + ACTIVITY_WRITE_MS, checkedAt:now,
+  } : null;
+}
+function sessionAccountIsActive(a: Account | null, s: LoginSession): a is Account {
+  return !!a && a.status === "ACTIVE" && a.authVersion === s.authVersion &&
+    (a.role === "ORG_ADMIN" || a.role === "SITE_ADMIN");
+}
+export async function getSessionFromToken(token: string, store: AuthStore = opsStore(), now = Date.now()) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const session = await store.get<LoginSession>(SESSIONS, digest(token));
-  if (!session || session.expiresAt <= Date.now()) return null;
+  const idle = sessionIdleState(session, now);
+  if (!session || !idle) return null;
   const a = await store.get<Account>(USERS, session.userId);
-  if (!a || a.status !== "ACTIVE" || a.authVersion !== session.authVersion) return null;
-  if (a.role === "ORG_ADMIN") return actorView(a);
-  if (a.role !== "SITE_ADMIN") return null;
+  if (!sessionAccountIsActive(a, session)) return null;
+  if (a.role === "ORG_ADMIN") return { actor:actorView(a), idle };
   const scoped = await Promise.all(a.projectIds.map((id) => store.get<OpsProject>("projects", id)));
-  return { ...actorView(a), projectIds:scoped.filter((s) => s?.active).map((s) => s!.id) };
+  const actor = { ...actorView(a), projectIds:scoped.filter((p) => p?.active).map((p) => p!.id) };
+  return { actor, idle };
+}
+export async function actorFromToken(token: string, store: AuthStore = opsStore(), now = Date.now()): Promise<OpsActor|null> {
+  return (await getSessionFromToken(token, store, now))?.actor ?? null;
+}
+
+/** Extend only on a recent user interaction, never on a background read.
+ * Browser timers coalesce events; the transaction independently bounds writes across tabs.
+ * A reported event age can only shorten the extension, never exceed server receipt time. */
+export async function recordSessionActivity(token: string, ageMs: number, store: AuthStore = opsStore(), clock = Date.now): Promise<IdleState | null> {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token) || !Number.isSafeInteger(ageMs) || ageMs < 0 || ageMs > ACTIVITY_MAX_AGE_MS) return null;
+  const now = clock();
+  const id = digest(token);
+  const observed = await store.get<LoginSession>(SESSIONS, id);
+  const idle = sessionIdleState(observed, now);
+  if (!observed || !idle) return null;
+  const a = await store.get<Account>(USERS, observed.userId);
+  if (!sessionAccountIsActive(a, observed)) return null;
+  const activityAt = now - ageMs;
+  if (now < idle.nextWriteAt || activityAt <= observed.lastActivityAt) return idle;
+  return store.run(async (tx) => {
+    const current = await tx.get<LoginSession>(SESSIONS, id);
+    const txNow = clock();
+    const state = sessionIdleState(current, txNow);
+    if (!current || !state) return null;
+    const account = await tx.get<Account>(USERS, current.userId);
+    if (!sessionAccountIsActive(account, current)) return null;
+    if (txNow < state.nextWriteAt || activityAt <= current.lastActivityAt) return state;
+    const next = { ...current, lastActivityAt:activityAt, lastActivityWriteAt:txNow };
+    tx.set(SESSIONS, id, next);
+    return sessionIdleState(next, txNow);
+  });
 }
 export async function revokeToken(token: string, store: AuthStore = opsStore()) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return;

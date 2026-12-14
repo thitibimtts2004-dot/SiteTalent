@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
-import { currentActor } from "@/lib/identity/session";
+import { currentSession } from "@/lib/identity/session";
+import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
 import { adminOverview, type AccountStatus } from "@/lib/identity/service";
 import { AccountNav,buttonClass,Feedback,Field,formClass,IdentityShell,inputClass,type Params } from "@/lib/identity/ui";
 import type { OpsProject } from "@/lib/ops-contract";
@@ -18,12 +19,14 @@ function ProjectForm({project}:{project?:OpsProject}) {
 }
 
 export default async function AccountsPage({searchParams}:{searchParams:Params}) {
-  const user=await currentActor();
-  if (!user) redirect("/login");
+  const session=await currentSession();
+  if (!session) redirect("/login");
+  const { actor:user, idle }=session;
   if (user.role!=="ORG_ADMIN") redirect("/operations");
   const [status,{accounts,projects}]=await Promise.all([searchParams,adminOverview(user)]);
   const active=projects.filter((p)=>p.active);
   return <IdentityShell title="จัดการบัญชีและโครงการ" subtitle="อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้" wide>
+    <SessionIdleGuard initial={idle} />
     <AccountNav admin/>
     <Feedback error={status.error} notice={status.notice}/>
     <div className="grid items-start gap-6 lg:grid-cols-2">
