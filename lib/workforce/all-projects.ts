@@ -1,4 +1,4 @@
-import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
+import { assertProjectAccess, OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore } from "../ops-db";
 import { workforceBucket, TRANSFER_BUCKETS } from "./service";
 import type { Transfer, Worker, WorkerKind } from "./types";
@@ -7,7 +7,7 @@ export const ALL_PROJECT_PAGE_SIZE = 48;
 export const ALL_PROJECT_MAX_WINDOWS = 8;
 const MAX_ACTIVE_PROJECTS = 60;
 type Position = [project: string, lane: number, after: string];
-type AllScope = {panel:"TRANSFERS"} | {panel:WorkerKind; archived:boolean};
+type AllScope = {panel:"TRANSFERS"} | {panel:WorkerKind; archived:boolean; archivedOnly?:boolean};
 export type AllProjectsPage<T> = { items:T[]; next:string|null; activeProjectIds:string[] };
 const encode = (p:Position) => Buffer.from(JSON.stringify(p)).toString("base64url");
 const validId = (id:unknown):id is string => typeof id==="string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
@@ -46,7 +46,8 @@ export async function readAllProjects(actor:OpsActor,scope:AllScope,cursor:strin
     const window=transfers
       ? await db.listWindow<Transfer>(TRANSFER_BUCKETS[lane%TRANSFER_BUCKETS.length],
         {[isSource?"sourceProjectId":"destinationProjectId"]:projectId},limit,after||undefined)
-      : await db.listWindow<Worker>(workforceBucket(scope.panel),scope.archived?{projectId}:{projectId,status:"ACTIVE"},limit,after||undefined);
+      : await db.listWindow<Worker>(workforceBucket(scope.panel),scope.archivedOnly?{projectId,status:"ARCHIVED"}:
+        scope.archived?{projectId}:{projectId,status:"ACTIVE"},limit,after||undefined);
     let consumed=0;
     for(const {id,value} of window){
       if(items.length>=ALL_PROJECT_PAGE_SIZE) break;
@@ -66,4 +67,14 @@ export async function readAllProjects(actor:OpsActor,scope:AllScope,cursor:strin
   if(transfers) (items as Transfer[]).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||a.id.localeCompare(b.id));
   else (items as Worker[]).sort((a,b)=>a.projectId.localeCompare(b.projectId)||a.code.localeCompare(b.code,"th",{numeric:true}));
   return {items,next:index<ids.length?encode([ids[index],lane,after]):null,activeProjectIds:ids};
+}
+
+export async function readArchivedProject(actor:OpsActor,projectId:string,kind:WorkerKind,cursor:string|null,db=opsStore()):Promise<AllProjectsPage<Worker>> {
+  if(!validId(projectId)||(cursor!==null&&!validId(cursor)))throw new OpsError(400,"หน้ารายการไม่ถูกต้อง กรุณารีเฟรช");
+  assertProjectAccess(actor,projectId);
+  if(!(await db.get<OpsProject>("projects",projectId))?.active)throw new OpsError(404,"ไม่พบโครงการที่ใช้งานได้");
+  const rows=await db.listWindow<Worker>(workforceBucket(kind),{projectId,status:"ARCHIVED"},ALL_PROJECT_PAGE_SIZE+1,cursor??undefined);
+  const shown=rows.slice(0,ALL_PROJECT_PAGE_SIZE);
+  return {items:shown.map(r=>r.value).sort((a,b)=>a.code.localeCompare(b.code,"th",{numeric:true})),
+    next:rows.length>shown.length?shown.at(-1)!.id:null,activeProjectIds:[projectId]};
 }

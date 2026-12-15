@@ -99,7 +99,8 @@ with sync_playwright() as playwright:
     tab("แรงงานบริษัท").click()
     expect(page.get_by_text("ทดสอบ CACHE-A",exact=True)).to_be_visible()
     assert len(events)==6,events
-    tab("เพิ่มรายคน").click()
+    page.get_by_text("เพิ่มรายชื่อ",exact=True).click()
+    tab("เพิ่มทีละรายชื่อ").click()
     page.locator('input[name="code"]').fill("CACHE-M")
     page.locator('input[name="name"]').fill("ทดสอบ CACHE-M")
     page.locator('input[name="position"]').fill("ช่าง")

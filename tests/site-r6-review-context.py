@@ -59,12 +59,16 @@ with sync_playwright() as pw:
         if contractor: fields["contractor"]=contractor
         post(actor,"/api/workforce/worker-create",201,data=fields)
         result=post(anon,"/api/assessment/submit-by-code",202,multipart={
-          "code":code,"skills":'{"s01":0}',
+          "code":code,"proposerEmployeeCode":"ATTENDANT-TEST","skills":'{"s01":0}',
           "photo":{"name":"synthetic.png","mimeType":"image/png","buffer":png((70+i*20,95,155))}
         }).json()
         assert result=={"received":True}
         assert post(anon,"/api/assessment/pick-by-code",data={"code":code}).json()=={"worker":None}
     assert post(b,"/api/assessment/pick-by-code",data={"code":"CONTEXT-102"}).json()=={"worker":None}
+    assert post(anon,"/api/assessment/submit-by-code",202,multipart={"code":"UNKNOWN-TEST","proposerEmployeeCode":"ATTENDANT-TEST","skills":'{"s01":0}'}).json()==result
+    post(anon,"/api/assessment/search-workers",401,data={"projectId":"site-context-a","query":"CONTEXT"})
+    post(b,"/api/assessment/search-workers",403,data={"projectId":"site-context-a","query":"CONTEXT"})
+    assert post(a,"/api/assessment/search-workers",data={"projectId":"site-context-a","query":"CONTEXT","employer":"อิฐดี"}).json()["workers"][0]["workerCode"]=="CONTEXT-102"
     for typ in ("SKILLS","PHOTO"):
         path=f"/api/assessment/queue?projectId=site-context-a&type={typ}"
         assert anon.get(path).status==401 and b.get(path).status==403
@@ -78,10 +82,15 @@ with sync_playwright() as pw:
     guest.goto(BASE+"/assess")
     expect(guest.get_by_text("ไม่ต้องเข้าสู่ระบบ",exact=True)).to_be_visible()
     expect(guest.get_by_role("link",name="สำหรับผู้ดูแล: เข้าสู่ระบบ")).to_be_visible()
-    guest.get_by_label("รหัสพนักงาน",exact=True).fill("CONTEXT-102")
+    expect(guest.get_by_role("button",name="ค้นหาแรงงาน",exact=True)).to_have_count(0)
+    expect(guest.get_by_label("รหัสจากผู้ดูแลไซต์",exact=True)).to_have_count(0)
+    guest.screenshot(path=EVIDENCE/"R9-guest-assessor-form.png",style="nextjs-portal{display:none!important}")
+    guest.get_by_label("รหัสแรงงานที่ถูกประเมิน",exact=True).fill("CONTEXT-102")
+    guest.get_by_label("รหัสพนักงานผู้เสนอ",exact=True).fill("ATTENDANT-TEST")
     guest.get_by_role("button",name="ไปที่แบบเสนอ").click()
     expect(guest.get_by_text("บริษัทที่สังกัด:",exact=True)).to_have_count(0)
     expect(guest.get_by_text(fixtures[1][4],exact=True)).to_have_count(0)
+    guest.screenshot(path=EVIDENCE/"R9-guest-assessor-review.png",style="nextjs-portal{display:none!important}")
     assert not guest.context.cookies()
     page=context(390,844).new_page()
     page.goto(BASE+"/login")
@@ -94,6 +103,24 @@ with sync_playwright() as pw:
     expect(chip).to_be_visible()
     expect(page.get_by_text("ไม่ต้องเข้าสู่ระบบ",exact=True)).to_have_count(0)
     expect(page.get_by_role("link",name="กลับไปจัดการแรงงาน")).to_have_attribute("href","/operations")
+    page.screenshot(path=EVIDENCE/"R9-assessor-search-entry.png",style="nextjs-portal{display:none!important}")
+    page.get_by_role("button",name="ค้นหาแรงงาน",exact=True).click()
+    search=page.get_by_role("dialog",name="ค้นหาแรงงานที่ถูกประเมิน")
+    expect(search).to_be_visible()
+    expect(search.get_by_text("site-context-b",exact=True)).to_have_count(0)
+    search.get_by_label("ชื่อหรือรหัสแรงงาน").fill("CONTEXT")
+    search.get_by_label("บริษัท / ผู้รับเหมา").fill("อิฐดี")
+    search.get_by_role("button",name="ค้นหา",exact=True).click()
+    choose=search.get_by_role("button",name="เลือก ช่างสมมติ ชื่อคล้าย ข",exact=False)
+    expect(choose).to_be_visible()
+    expect(search.get_by_text("ช่างสมมติ ชื่อคล้าย ก",exact=False)).to_have_count(0)
+    search.screenshot(path=EVIDENCE/"R9-scoped-assessor-search.png",style="nextjs-portal{display:none!important}")
+    choose.click()
+    expect(page.get_by_label("รหัสแรงงานที่ถูกประเมิน",exact=True)).to_have_value("CONTEXT-102")
+    page.get_by_label("รหัสพนักงานผู้เสนอ",exact=True).fill("AUTH-TEST")
+    page.get_by_role("button",name="ไปที่แบบเสนอ").click()
+    expect(page.get_by_text(fixtures[1][4],exact=True)).to_be_visible()
+    page.get_by_role("button",name="เลือกแรงงานใหม่").click()
     mark(chip)
     page.screenshot(path=EVIDENCE/"R6-fixed-managed-context.png")
     page.set_viewport_size({"width":1380,"height":1250})

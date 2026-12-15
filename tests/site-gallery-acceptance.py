@@ -16,13 +16,14 @@ def pick(page, name, files):
     chooser.value.set_files([{"name":v[0],"mimeType":v[2],"buffer":v[1]} for _,v in files])
 
 def request(worker, anon, files, scores="{}", code=None, expected=202):
-    return gallery.post(anon,"submit-by-code",{"code":code or worker["code"],"skills":scores},expected,files)
+    return gallery.post(anon,"submit-by-code",{"code":code or worker["code"],"proposerEmployeeCode":"PROPOSER-QA","skills":scores},expected,files)
 
 def step(page,code):
     page.goto(BASE+"/assess",wait_until="domcontentloaded")
-    expect(page.get_by_label("รหัสพนักงาน",exact=True)).to_be_visible()
+    expect(page.get_by_label("รหัสแรงงานที่ถูกประเมิน",exact=True)).to_be_visible()
     expect(page.get_by_label("รหัสจากผู้ดูแลไซต์",exact=True)).to_have_count(0)
-    page.get_by_label("รหัสพนักงาน",exact=True).fill(code)
+    page.get_by_label("รหัสแรงงานที่ถูกประเมิน",exact=True).fill(code)
+    page.get_by_label("รหัสพนักงานผู้เสนอ",exact=True).fill("PROPOSER-QA")
     page.get_by_role("button",name="ไปที่แบบเสนอ",exact=True).click()
 
 def has_image(locator):

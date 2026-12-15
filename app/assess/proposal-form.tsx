@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import RoleGuideLink from "@/components/RoleGuideLink";
+import SearchWorkers from "./search-workers";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import AssessmentPhotoAttachments, { PersonaIcon } from "@/components/AssessmentPhotoAttachments";
 import { SiteTalentBrand, SiteTalentMark } from "@/components/SiteTalentBrand";
 import { assessmentRequest } from "@/lib/assessment/client";
-import { type AssessCredential, type ProposeResult, type ScorePatch, type WorkerPhotoPreview } from "@/lib/assessment/contracts";
+import { type AssessCredential, type ManagedWorkerChoice, type ProposeResult, type ScorePatch, type WorkerPhotoPreview } from "@/lib/assessment/contracts";
 import { SKILLS } from "@/lib/skills";
 import { SKILL_STATUS_LABELS } from "@/lib/skillStatus";
 
@@ -18,14 +19,14 @@ const blank:AssessCredential={kind:"COMPANY",code:"",accessCode:""};
 
 function FlowSteps({index,codeOnly}:{index:1|2|3;codeOnly:boolean}) {
   return <ol aria-label="ขั้นตอนการเสนอ" className="mb-5 grid grid-cols-3 gap-1 text-center text-xs sm:text-sm">
-    {[codeOnly?"กรอกรหัสพนักงาน":"ยืนยันแรงงาน","ใส่ข้อเสนอ","ส่งสำเร็จ"].map((name,i)=><li key={name} aria-current={index===i+1?"step":undefined}
+    {[codeOnly?"กรอกรหัส":"ยืนยันแรงงาน","ใส่ข้อเสนอ","ส่งสำเร็จ"].map((name,i)=><li key={name} aria-current={index===i+1?"step":undefined}
       className={"rounded-lg px-1 py-2 font-semibold "+(index===i+1?"bg-violet-100 text-violet-950":"bg-slate-50 text-slate-600")}>
       {i+1}. {name}
     </li>)}
   </ol>;
 }
 
-type Selection = {identityHint?: string; projectName?: string; worker?: WorkerPhotoPreview | null};
+type Selection = {identityHint?: string; projectName?: string; worker?: ManagedWorkerChoice | null};
 function WorkerAvatar({worker}:{worker?:WorkerPhotoPreview|null}) {
   const [failed,setFailed]=useState(false);
   return <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl border border-violet-200 bg-white text-violet-700">
@@ -37,8 +38,12 @@ function WorkerAvatar({worker}:{worker?:WorkerPhotoPreview|null}) {
   </div>;
 }
 
-export default function ProposalForm({codeOnly,managed}:{codeOnly:boolean;managed:boolean}) {
+export default function ProposalForm({codeOnly,managed,projects}:{codeOnly:boolean;managed:boolean;projects:{id:string;name:string}[]}) {
   const [credential,setCredential]=useState<AssessCredential>(blank);
+  const [proposer,setProposer]=useState("");
+  const [subjectKind,setSubjectKind]=useState<AssessCredential["kind"]|"">("");
+  const [searchOpen,setSearchOpen]=useState(false);
+  const [selectedWorker,setSelectedWorker]=useState<ManagedWorkerChoice|null>(null);
   const [pickedWorker,setPickedWorker]=useState<Selection|null>(null);
   const [scores,setScores]=useState<ScorePatch>({});
   const [photos,setPhotos]=useState<File[]>([]);
@@ -51,20 +56,22 @@ export default function ProposalForm({codeOnly,managed}:{codeOnly:boolean;manage
   const count=Object.keys(scores).length;
   useEffect(()=>{if(pickedWorker)picked.current?.focus();if(result)sent.current?.focus();},[pickedWorker,result]);
   useEffect(()=>{
-    const clear=()=>{setCredential(blank);setPickedWorker(null);setScores({});setPhotos([]);setResult(null);};
+    const clear=()=>{setCredential(blank);setProposer("");setSubjectKind("");setSelectedWorker(null);setSearchOpen(false);setPickedWorker(null);setScores({});setPhotos([]);setResult(null);};
     window.addEventListener("pagehide",clear);
     return()=>window.removeEventListener("pagehide",clear);
   },[]);
 
-  function reset(){setCredential(blank);setPickedWorker(null);setScores({});setPhotos([]);setResult(null);setError("");requestAnimationFrame(()=>start.current?.focus());}
+  function reset(){setCredential(blank);setProposer("");setSubjectKind("");setSelectedWorker(null);setSearchOpen(false);setPickedWorker(null);setScores({});setPhotos([]);setResult(null);setError("");requestAnimationFrame(()=>start.current?.focus());}
   async function check(e:FormEvent<HTMLFormElement>){
     e.preventDefault();setBusy(true);setError("");
     try{
       if(codeOnly) {
         const code=credential.code.trim().normalize("NFKC");
-        if(!/^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}._ -]*$/u.test(code)||code.length>64) throw new Error("กรอกรหัสพนักงานให้ถูกต้อง");
+        const employee=proposer.trim().normalize("NFKC");
+        if(!/^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}._ -]*$/u.test(employee)||employee.length>64) throw new Error("กรอกรหัสพนักงานผู้เสนอให้ถูกต้อง");
+        if(!/^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}._ -]*$/u.test(code)||code.length>64) throw new Error("กรอกรหัสแรงงานที่ถูกประเมินให้ถูกต้อง");
         // No directory lookup at all for signed-out guests.
-        const selection:Selection=managed ? await assessmentRequest<{worker:WorkerPhotoPreview|null}>("pick-by-code",{code}) : {};
+        const selection:Selection=managed ? (selectedWorker?.workerCode===code ? {worker:selectedWorker} : await assessmentRequest<{worker:ManagedWorkerChoice|null}>("pick-by-code",{code})) : {};
         if(managed && !selection.worker) throw new Error("ไม่พบรหัสในไซต์ที่ดูแล หรือรหัสซ้ำ กรุณาตรวจสอบทะเบียน");
         setCredential({...credential,code});
         setPickedWorker(selection);
@@ -80,25 +87,37 @@ export default function ProposalForm({codeOnly,managed}:{codeOnly:boolean;manage
     e.preventDefault();setBusy(true);setError("");
     try{
       const form=new FormData();
-      if(codeOnly)form.set("code",credential.code);
+      if(codeOnly){
+        form.set("code",credential.code);
+        form.set("proposerEmployeeCode",proposer);
+        if (!managed&&subjectKind) form.set("subjectKind",subjectKind);
+        if (pickedWorker?.worker) {
+          form.set("targetId",pickedWorker.worker.workerId);
+          form.set("targetKind",pickedWorker.worker.kind);
+          form.set("targetProjectId",pickedWorker.worker.projectId);
+        }
+      }
       else for(const [k,v] of Object.entries(credential))form.set(k,v);
       form.set("skills",JSON.stringify(scores));
       form.set("note",new FormData(e.currentTarget).get("note")??"");
       for(const photo of photos)form.append("photo",photo);
       const response=await assessmentRequest<ProposeResult|{received:true}>(codeOnly?"submit-by-code":"submit",form);
-      setCredential(blank);setPickedWorker(null);setScores({});setPhotos([]);setResult(response);
+      setCredential(blank);setProposer("");setSubjectKind("");setSelectedWorker(null);setSearchOpen(false);setPickedWorker(null);setScores({});setPhotos([]);setResult(response);
     }catch(e){setError((e as Error).message);}
     finally{setBusy(false);}
   }
   const inputStage=!pickedWorker&&!result;
   return <main className={"flex min-h-[100svh] w-full justify-center bg-[#f2f0f8] px-3 py-6 sm:px-8 sm:py-10 "+(inputStage?"items-start sm:items-center":"items-start")}>
+    {searchOpen&&managed&&codeOnly&&<SearchWorkers projects={projects} close={()=>setSearchOpen(false)} select={worker=>{
+      setSelectedWorker(worker);setCredential(old=>({...old,code:worker.workerCode}));setSearchOpen(false);
+    }}/>}
     <div className={"w-full rounded-3xl border border-violet-100 bg-white shadow-[0_22px_65px_-34px_rgba(44,28,87,0.36)] "+(inputStage?"max-w-5xl overflow-hidden lg:grid lg:min-h-[552px] lg:grid-cols-[minmax(0,0.93fr)_minmax(0,1.07fr)]":"max-w-6xl")}>
       <aside aria-label="เกี่ยวกับ SiteTalent" className={"relative flex gap-3 overflow-hidden border-b border-violet-100 bg-violet-50 px-5 py-5 text-slate-950 sm:px-8 lg:bg-[#2b1b51] lg:text-white "+(inputStage?"flex-col lg:px-10 lg:py-10":"flex-wrap items-center justify-between rounded-t-3xl lg:px-8")}>
         <SiteTalentBrand />
         {inputStage&&<><div className="relative z-10 mt-12 hidden lg:block">
           <p className="mb-3 text-sm font-semibold text-violet-200">สำหรับผู้ประเมินหน้างาน</p>
           <p className="text-[32px] font-bold leading-snug">ส่งคะแนนหรือรูป<br/>ให้ผู้ดูแลไซต์ตรวจ</p>
-          <p className="mt-4 max-w-xs text-sm leading-relaxed text-violet-100">{codeOnly?"กรอกรหัสพนักงาน แล้วเลือกส่งคะแนน รูป หรือส่งทั้งสองอย่างได้เลย":"ไม่ต้องมีบัญชี ยืนยันแรงงานก่อน แล้วเลือกส่งเฉพาะคะแนน เฉพาะรูป หรือส่งทั้งสองพร้อมกัน"}</p>
+          <p className="mt-4 max-w-xs text-sm leading-relaxed text-violet-100">{codeOnly?"กรอกรหัสพนักงานผู้เสนอและรหัสแรงงานที่ถูกประเมิน เลือกส่งคะแนน รูป หรือส่งทั้งสองอย่างได้เลย":"ไม่ต้องมีบัญชี ยืนยันแรงงานก่อน แล้วเลือกส่งเฉพาะคะแนน เฉพาะรูป หรือส่งทั้งสองพร้อมกัน"}</p>
         </div><div className="hidden lg:block"><SiteTalentMark gridId="site-assess-grid"/></div></>}
         <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3">
         <Link href={managed?"/operations":"/login"} prefetch={false}
@@ -126,16 +145,17 @@ export default function ProposalForm({codeOnly,managed}:{codeOnly:boolean;manage
             {codeOnly&&<WorkerAvatar key={pickedWorker.worker?.workerId??credential.code} worker={pickedWorker.worker}/>}
             <div className="min-w-0">
               <h2 ref={picked} tabIndex={-1} className="break-words text-lg font-bold text-violet-950">
-                {pickedWorker.worker?.workerName??(pickedWorker.projectName?"โครงการ: "+pickedWorker.projectName:"รหัสพนักงาน: "+credential.code)}
+                {pickedWorker.worker?.workerName??(pickedWorker.projectName?"โครงการ: "+pickedWorker.projectName:"รหัสแรงงานที่ถูกประเมิน: "+credential.code)}
               </h2>
               <p className="mt-1 break-words text-sm text-violet-950">
                 {pickedWorker.worker?`${credential.code} · ${pickedWorker.worker.projectName}`:codeOnly?
-                  "ตรวจรหัสให้ตรงก่อนส่ง รูปเดิมเปิดดูได้เฉพาะผู้ดูแลไซต์":
+                  "ตรวจรหัสแรงงานให้ตรงก่อนส่ง ระบบจะไม่แสดงชื่อหรือรูปจากทะเบียน":
                   `รหัสแรงงาน ${credential.code} · ชื่อขึ้นต้น ${pickedWorker.identityHint}`}
               </p>
               {pickedWorker.worker&&<dl className="mt-2 text-sm text-violet-950 sm:flex sm:flex-wrap sm:gap-x-2">
                 <dt className="font-semibold">บริษัทที่สังกัด:</dt>
                 <dd className="min-w-0 break-words">{pickedWorker.worker.companyName??"ยังไม่ได้ระบุ"}</dd>
+                <dt className="font-semibold">ตำแหน่ง:</dt><dd className="min-w-0 break-words">{pickedWorker.worker.position||"ยังไม่ได้ระบุ"}</dd>
               </dl>}
             </div>
           </header>
@@ -183,9 +203,22 @@ export default function ProposalForm({codeOnly,managed}:{codeOnly:boolean;manage
               <option value="COMPANY">แรงงานบริษัท</option><option value="CONTRACTOR">แรงงานผู้รับเหมา</option>
             </select>
           </label>}
-          <label className="block text-sm font-medium">{codeOnly?"รหัสพนักงาน":"รหัสแรงงาน"}
-            <input ref={start} className={field} value={credential.code} onChange={e=>setCredential({...credential,code:e.target.value})} required maxLength={64} autoComplete="off" autoCapitalize="characters" spellCheck={false}/>
-          </label>
+          <div>
+            <label htmlFor="assess-subject-code" className="block text-sm font-medium">{codeOnly?"รหัสแรงงานที่ถูกประเมิน":"รหัสแรงงาน"}</label>
+            <div className="flex items-end gap-2">
+              <input id="assess-subject-code" ref={start} className={field} value={credential.code} onChange={e=>{setSelectedWorker(null);setCredential({...credential,code:e.target.value});}} required maxLength={64} autoComplete="off" autoCapitalize="characters" spellCheck={false}/>
+              {codeOnly&&managed&&projects.length>0&&<button type="button" className={subtle+" shrink-0"} onClick={()=>setSearchOpen(true)} disabled={busy}>ค้นหาแรงงาน</button>}
+            </div>
+          </div>
+          {codeOnly&&!managed&&<label className="block text-sm font-medium">ประเภทแรงงานที่ถูกประเมิน (ถ้าทราบ)
+            <select className={field} value={subjectKind} onChange={e=>setSubjectKind(e.target.value as AssessCredential["kind"]|"")}>
+              <option value="">ไม่ระบุ</option><option value="COMPANY">แรงงานบริษัท</option><option value="CONTRACTOR">แรงงานผู้รับเหมา</option>
+            </select>
+          </label>}
+          {selectedWorker&&<p className="text-sm text-slate-700">เลือก: {selectedWorker.workerName} · {selectedWorker.projectName}</p>}
+          {codeOnly&&<><label className="block text-sm font-medium">รหัสพนักงานผู้เสนอ
+            <input className={field} value={proposer} onChange={e=>setProposer(e.target.value)} required maxLength={64} autoComplete="off" spellCheck={false} aria-describedby="proposer-help"/>
+          </label><p id="proposer-help" className="text-xs text-slate-600">ไม่ต้องขอรหัสจากผู้ดูแล รหัสนี้เป็นข้อมูลที่ผู้เสนอระบุ ไม่ใช่การยืนยันตัวตน ผู้ดูแลยังต้องตรวจข้อเสนอก่อนบันทึกผล</p></>}
           {!codeOnly&&<><label className="block text-sm font-medium">รหัสจากผู้ดูแลไซต์
             <input className={field} value={credential.accessCode} onChange={e=>setCredential({...credential,accessCode:e.target.value})} type="password" required maxLength={80} autoComplete="off" spellCheck={false} aria-describedby="guest-code-help"/>
           </label>

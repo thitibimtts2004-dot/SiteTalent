@@ -1,9 +1,11 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
 import WorkspaceShell from "@/components/WorkspaceShell";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
+import { workerCompanyName } from "@/lib/assessment/photo-stage";
 import Operations from "./ui";
 
 export const dynamic = "force-dynamic";
@@ -27,8 +29,10 @@ export default async function OperationsPage() {
           <h1 className="text-2xl font-semibold text-slate-950">จัดการแรงงานรายโครงการ</h1>
           <p className="mt-1 text-sm text-slate-600">{actor.displayName} · {actor.role === "ORG_ADMIN" ? "ผู้ดูแลส่วนกลาง" : "ผู้ดูแลไซต์"}</p>
         </div>
+        {assessmentEnabled()&&<Link href="/assess" prefetch={false}
+          className="inline-flex min-h-11 items-center rounded-xl border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700">เสนอประเมินทักษะแรงงาน</Link>}
       </header>
-      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} />
+      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
     </div>
     </WorkspaceShell>
   );

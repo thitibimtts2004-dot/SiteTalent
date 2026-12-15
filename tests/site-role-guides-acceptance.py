@@ -58,28 +58,28 @@ with sync_playwright() as p,TemporaryDirectory() as files:
         visible_role(a,"คู่มือสำหรับผู้ดูแล")
         expect(a.get_by_role("heading",name="บัญชีและสิทธิ์",level=2,exact=True)).to_be_visible()
         expect(a.get_by_role("heading",name="ผู้เสนอ: เริ่มจากรหัสพนักงาน",exact=True)).to_have_count(0)
-        assert a.locator("figure img").count()==125
+        assert a.locator("figure img").count()==132
         first=a.locator("figure img").first
         first.scroll_into_view_if_needed()
         assert first.evaluate("async img => {await img.decode();return img.naturalWidth>20}")
-        verify_pdf(a,"Admin",125,files,render=width==1440 and os.environ.get("GUIDE_PRINT_FULL_CHECK")=="1")
+        verify_pdf(a,"Admin",132,files,render=width==1440 and os.environ.get("GUIDE_PRINT_FULL_CHECK")=="1")
         a.get_by_role("link",name="กลับหน้าเข้าสู่ระบบ",exact=True).click()
         expect(a.get_by_role("heading",name="เข้าสู่ระบบ",exact=True)).to_be_visible()
         a.goto(BASE+"/assess",wait_until="domcontentloaded")
         expect(a.get_by_role("link",name="คู่มือสำหรับผู้ดูแล")).to_have_count(0)
         assert a.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        field=a.get_by_label("รหัสพนักงาน",exact=True) if a.get_by_label("รหัสพนักงาน",exact=True).count() else a.get_by_label("รหัสแรงงาน",exact=True)
+        field=a.get_by_label("รหัสแรงงานที่ถูกประเมิน",exact=True) if a.get_by_label("รหัสแรงงานที่ถูกประเมิน",exact=True).count() else a.get_by_label("รหัสแรงงาน",exact=True)
         field.fill("SYNTHETIC-01")
         with a.expect_popup() as popup:
             a.get_by_role("link",name="คู่มือสำหรับผู้เสนอประเมิน",exact=False).click()
         r=popup.value
         visible_role(r,"คู่มือสำหรับผู้เสนอประเมิน")
-        expect(r.get_by_role("heading",name="กรณีหน้าจอขอรหัสจากผู้ดูแลไซต์",exact=True)).to_be_visible()
+        expect(r.get_by_role("heading",name="ค้นหาผู้ถูกประเมินหลังเข้าสู่ระบบ",exact=True)).to_be_visible()
         expect(r.get_by_role("heading",name="ผู้ดูแล: ตรวจรูปแยกจากคะแนน",exact=True)).to_have_count(0)
         expect(r.get_by_role("heading",name="บัญชีและสิทธิ์",level=2,exact=True)).to_have_count(0)
         expect(r.get_by_role("heading",name="ให้คะแนนและส่งรูป",level=2,exact=True)).to_be_visible()
-        assert r.locator("figure img").count()==9
-        verify_pdf(r,"Assessor",9,files,render=width==1440 and os.environ.get("GUIDE_PRINT_FULL_CHECK")=="1")
+        assert r.locator("figure img").count()==10
+        verify_pdf(r,"Assessor",10,files,render=width==1440 and os.environ.get("GUIDE_PRINT_FULL_CHECK")=="1")
         r.close()
         expect(field).to_have_value("SYNTHETIC-01")
         assert a.url==BASE+"/assess"

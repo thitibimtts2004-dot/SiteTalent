@@ -12,10 +12,10 @@ import {
 } from "@/lib/workforce-xlsx";
 import {
   applyImport, archiveWorker, createTransfer, createTransferGroup, createWorker, decideTransfer,
-  editWorker, getHistory, listTransfers, previewImport, saveAssessment,
+  editWorker, getHistory, listTransfers, previewImport, restoreWorker, saveAssessment,
 } from "@/lib/workforce/service";
 import { MAX_TRANSFER_GROUP_SIZE } from "@/lib/workforce/types";
-import { readAllProjects } from "@/lib/workforce/all-projects";
+import { readAllProjects, readArchivedProject } from "@/lib/workforce/all-projects";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -117,6 +117,14 @@ export async function GET(req: Request, ctx: Ctx) {
     const actor = await actorOrFail();
     const { action } = await ctx.params;
     const q = new URL(req.url).searchParams;
+    if(action==="archive-roster"){
+      const type=kind(q.get("kind")),cursor=q.get("cursor");
+      if(q.get("scope")==="all"){
+        if(q.has("projectId"))throw new OpsError(400,"เลือกทุกโครงการหรือเลือกโครงการเดียว");
+        return out(await readAllProjects(actor,{panel:type,archived:true,archivedOnly:true},cursor));
+      }
+      return out(await readArchivedProject(actor,text(q.get("projectId"),80),type,cursor));
+    }
     if (q.get("scope")==="all"&&(action==="roster"||action==="transfers")) {
       if (actor.role!=="ORG_ADMIN") throw new OpsError(403,"เฉพาะผู้ดูแลส่วนกลางเท่านั้นที่ดูทุกโครงการได้");
       if (q.has("projectId")) throw new OpsError(400,"เลือกทุกโครงการหรือเลือกโครงการเดียว");
@@ -219,6 +227,10 @@ export async function POST(req: Request, ctx: Ctx) {
     if (action === "worker-archive") return out(await archiveWorker(actor, {
       kind: k, workerId, expectedRevision, reason: text(b.reason, 500),
     }));
+    if (action === "worker-restore") {
+      if(expectedRevision===undefined)throw new OpsError(400,"รุ่นรายการไม่ถูกต้อง");
+      return out(await restoreWorker(actor,{kind:k,workerId,projectId:text(b.projectId,80),expectedRevision}));
+    }
     if (action === "transfer-create") return out(await createTransfer(actor, {
       kind: k, workerId, expectedRevision, destinationProjectId: text(b.destinationProjectId, 80), reason: text(b.reason, 500),
     }), 201);
