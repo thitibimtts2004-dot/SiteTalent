@@ -10,9 +10,10 @@ import {
   parseRosterWorkbook, normalizeRosterCode, type WorkbookKind,
 } from "@/lib/workforce-xlsx";
 import {
-  applyImport, archiveWorker, createTransfer, createWorker, decideTransfer,
+  applyImport, archiveWorker, createTransfer, createTransferGroup, createWorker, decideTransfer,
   editWorker, getHistory, listRoster, listTransfers, previewImport, saveAssessment,
 } from "@/lib/workforce/service";
+import { MAX_TRANSFER_GROUP_SIZE } from "@/lib/workforce/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -177,6 +178,21 @@ export async function POST(req: Request, ctx: Ctx) {
       const decision = b.decision;
       if (decision !== "ACCEPT" && decision !== "REJECT" && decision !== "CANCEL") throw new OpsError(400, "คำสั่งใบงานไม่ถูกต้อง");
       return out(await decideTransfer(actor, { transferId: text(b.transferId, 120), decision, reason: optText(b.reason, 500) }));
+    }
+    if (action === "transfer-group-create") {
+      if (!Array.isArray(b.workers) || b.workers.length < 2 || b.workers.length > MAX_TRANSFER_GROUP_SIZE) {
+        throw new OpsError(400, `เลือกแรงงานตั้งแต่ 2 ถึง ${MAX_TRANSFER_GROUP_SIZE} คนต่อใบงานกลุ่ม`);
+      }
+      const workers = b.workers.map((raw) => {
+        const entry = object(raw);
+        const expectedRevision = optionalRevision(entry.expectedRevision);
+        if (expectedRevision === undefined) throw new OpsError(400, "รุ่นรายการไม่ถูกต้อง");
+        return { kind: kind(entry.kind), workerId: text(entry.workerId, 120), expectedRevision };
+      });
+      return out(await createTransferGroup(actor, {
+        sourceProjectId: text(b.sourceProjectId, 80), destinationProjectId: text(b.destinationProjectId, 80),
+        reason: text(b.reason, 500), workers,
+      }), 201);
     }
     const k = kind(b.kind);
     const expectedRevision = optionalRevision(b.expectedRevision);

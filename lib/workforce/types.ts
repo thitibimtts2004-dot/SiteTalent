@@ -53,12 +53,23 @@ export interface ImportApplyRequest extends ImportRequest {
 
 export type TransferDecision = "ACCEPT" | "REJECT" | "CANCEL";
 export type TransferStatus = "PENDING_RECEIPT" | "ACCEPTED" | "REJECTED" | "CANCELLED";
-export interface Transfer {
-  id: string;
+export const MAX_TRANSFER_GROUP_SIZE = 30;
+export interface TransferMember {
   kind: WorkerKind;
   workerId: string;
   workerCode: string;
   workerName: string;
+}
+export interface CreateTransferGroupRequest {
+  sourceProjectId: string;
+  destinationProjectId: string;
+  reason: string;
+  workers: Array<Required<WorkerRef>>;
+}
+export interface Transfer extends TransferMember {
+  id: string;
+  /** Group orders carry the complete list; legacy worker fields mirror the first member. */
+  members?: TransferMember[];
   sourceProjectId: string;
   destinationProjectId: string;
   status: TransferStatus;
