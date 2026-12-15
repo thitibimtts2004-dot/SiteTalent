@@ -3,6 +3,8 @@
 import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createWorkforceReadCache, workforceReadAction } from "@/lib/workforce-read-cache";
 import WorkerPortraitPicker from "./worker-portrait-picker";
+import GroupTransfer, { type GroupTransferInput } from "./group-transfer";
+import WorkerActionMenu from "./worker-action-menu";
 import { assessmentRequest } from "@/lib/assessment/client";
 import { WorkerAssessmentTools, AssessmentQueue } from "./assessment-panels";
 import { SKILLS } from "@/lib/skills";
@@ -84,6 +86,10 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   const [selected,setSelected]=useState<string[]>([]);
   const [reason,setReason]=useState("");
   const [decision,setDecision]=useState<{order:Transfer;value:"ACCEPT"|"REJECT"|"CANCEL"}|null>(null);
+  const [groupOpen,setGroupOpen]=useState(false);
+  const [groupRoster,setGroupRoster]=useState<Worker[]|null>(null);
+  const [groupLoadError,setGroupLoadError]=useState("");
+  const [groupRevision,setGroupRevision]=useState(0);
   const category:WorkerKind=tab==="TRANSFERS"?"COMPANY":tab;
   const project=managed.find(p=>p.id===projectId);
   const name=(id:string)=>projects.find(p=>p.id===id)?.name ?? id;
@@ -106,13 +112,13 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
     catch(error){
       if(error instanceof WorkforceApiError && (error.status===401 || error.status===403)){
         readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);
-        setDialog(null);setAddPortrait(null);setDecision(null);setSkills({});setLoading(false);
+        setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);setSkills({});setLoading(false);
       }
       throw error;
     }
   },[readCache]);
   useEffect(() => {
-    const discard=()=>{readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);setDialog(null);setAddPortrait(null);setDecision(null);setSkills({});};
+    const discard=()=>{readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);setSkills({});};
     // A normal sign-out/full navigation discards private data; do not reuse a
     // history-restored page after a browser back/forward-cache transition.
     const onRestore=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};
@@ -138,6 +144,18 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
     return ()=>{current=false;};
   },[loadAction,revision,api,readCache]);
 
+  useEffect(()=>{
+    if(!groupOpen||!projectId)return;
+    let current=true;
+    setGroupRoster(null);setGroupLoadError("");
+    void Promise.all(workforceTabs.map(kind=>{
+      const key=workforceReadAction({projectId,panel:kind,archived:false});
+      return readCache.read(key,signal=>api<Worker[]>(key,{signal}));
+    })).then(rows=>{if(current)setGroupRoster(rows.flat() as Worker[]);})
+      .catch(e=>{if(current)setGroupLoadError(e instanceof Error&&e.name!=="AbortError"?e.message:"ยังโหลดรายชื่อไม่สำเร็จ");});
+    return ()=>{current=false;};
+  },[groupOpen,groupRevision,projectId,api,readCache]);
+
   const shown=useMemo(()=>{
     const q=search.trim().toLocaleLowerCase("th");
     return q ? workers.filter(w=>[w.code,w.name,w.position,w.contractor].some(v=>v.toLocaleLowerCase("th").includes(q))) : workers;
@@ -153,7 +171,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   const selectPage=(next:Tab,id=projectId)=>{
     if(next===tab && id===projectId)return;
     setNotice("");setError("");setLoading(true);
-    setTab(next);setProjectId(id);setSearch("");setDialog(null);setAddPortrait(null);setDecision(null);closeImport();
+    setTab(next);setProjectId(id);setSearch("");setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);closeImport();
   };
   const open=(mode:Dialog["mode"],worker?:Worker)=>{
     setError("");setAddPortrait(null);setDialog({mode,worker});
@@ -212,6 +230,11 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
     if(next) setPart(next); else closeImport();
     setNotice(`เพิ่ม ${result.added} · คงเดิม ${result.unchanged} · เก็บเข้าประวัติ ${result.archived}${next ? " · ตรวจชุดถัดไปก่อนยืนยัน" : ""}`);
   });
+  const submitGroup=(input:GroupTransferInput)=>void run(async()=>{
+    await api<Transfer>("transfer-group-create",json(input));
+    setGroupOpen(false);setGroupRoster(null);refresh();
+    setNotice(`ส่งใบงานโอนแบบกลุ่ม ${input.workers.length} คนแล้ว ทั้งหมดยังอยู่ต้นทางจนกว่าปลายทางจะกดรับ`);
+  });
 
   const navigationId=useId();
   const lastRosterTab=useRef<WorkerKind>("COMPANY");
@@ -237,12 +260,13 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
     <div className="space-y-3">
       <h3 className="font-semibold">{direction==="incoming"?"งานเข้าที่ต้องรับ":"ใบงานที่ส่งออก"}</h3>
       {items.length===0&&<p className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-600">ยังไม่มีใบงาน</p>}
-      {items.map(o=> <article key={o.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
+      {items.map(o=> <article key={o.id} className={`space-y-2 rounded-xl border p-4 ${o.members?"border-teal-300 border-l-4 bg-teal-50":"border-slate-200 bg-white"}`}>
         <div className="flex flex-wrap justify-between gap-2">
-          <h4 className="break-words font-semibold">{o.workerName} <span className="text-sm text-slate-600">· {o.workerCode}</span></h4>
-          <span className="rounded-full bg-purple-50 px-2 py-1 text-xs font-semibold text-purple-800">{transferName[o.status]}</span>
+          <h4 className="break-words font-semibold">{o.members?`โอนย้ายแบบกลุ่ม · ${o.members.length} คน`:<>{o.workerName} <span className="text-sm text-slate-600">· {o.workerCode}</span></>}</h4>
+          <span className={`rounded-full px-2 py-1 text-xs font-semibold ${o.members?"bg-teal-100 text-teal-900":"bg-purple-50 text-purple-800"}`}>{transferName[o.status]}</span>
         </div>
-        <p className="text-sm">{kindName[o.kind]} · {name(o.sourceProjectId)} → {name(o.destinationProjectId)}</p>
+        <p className="text-sm">{!o.members&&`${kindName[o.kind]} · `}{name(o.sourceProjectId)} → {name(o.destinationProjectId)}</p>
+        {o.members&&<details className="text-sm"><summary className="cursor-pointer font-medium text-teal-950">ดูรายชื่อในใบงาน ({o.members.length})</summary><ul className="mt-2 max-h-48 list-inside list-disc space-y-1 overflow-auto">{o.members.map(m=><li key={`${m.kind}:${m.workerId}`} className="break-words">{m.workerCode} · {m.workerName} · {kindName[m.kind]}</li>)}</ul></details>}
         <p className="break-words text-sm text-slate-700">เหตุผล: {o.reason}</p>
         <p className="text-xs text-slate-600">ใบงาน {o.id.slice(0,8)} · {thDate(o.createdAt)}{o.decidedAt?` · ดำเนินการ ${thDate(o.decidedAt)}`:""}</p>
         {o.decisionReason&&<p className="break-words text-sm text-slate-700">{o.decisionReason}</p>}
@@ -280,7 +304,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         </div>
       </section>
       {notice&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
-      {error&&!dialog&&!decision&&<p role="alert" className="whitespace-pre-line rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
+      {error&&!dialog&&!decision&&!groupOpen&&<p role="alert" className="whitespace-pre-line rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {loading&&<p role="status" className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">กำลังโหลดข้อมูล…</p>}
       <section id={`${navigationId}-transfer-area`} aria-labelledby={`${navigationId}-transfer-switch`} hidden={tab!=="TRANSFERS"}>
         {tab==="TRANSFERS"&&<div className="grid gap-4 md:grid-cols-2">
@@ -307,6 +331,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
             <button className={primary} onClick={()=>open("ADD")}>เพิ่มรายคน</button>
+            <button type="button" className={secondary} disabled={busy||projects.every(p=>p.id===projectId)} onClick={()=>{setError("");setGroupLoadError("");setGroupRoster(null);setGroupOpen(true);}}>โอนย้ายแบบกลุ่ม</button>
             {!importMode&&<a className={secondary} href={`/api/workforce/template?kind=${category}`}>ดาวน์โหลดเทมเพลต Excel</a>}
             <button className={secondary} onClick={()=>{closeImport();setImportMode("WORKBOOK");setError("");}}>นำเข้าจาก Excel</button>
             {category==="CONTRACTOR"&&project?.hasLegacy&&<button className={secondary} onClick={()=>{closeImport();setImportMode("LEGACY");setError("");}}>ตรวจรายชื่อและทักษะจากระบบเดิม</button>}
@@ -385,20 +410,22 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
               return <article key={w.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="break-words text-lg font-semibold">{w.name}</h3>
-                  <span className={`rounded-full px-2 py-1 text-xs font-semibold ${active?"bg-emerald-50 text-emerald-900":"bg-slate-100 text-slate-800"}`}>{!active?"เก็บถาวร":pending?"รอรับโอน":"ใช้งาน"}</span>
+                  <span className={`rounded-full px-2 py-1 text-xs font-semibold ${!active?"bg-slate-100 text-slate-800":pending?"bg-amber-100 text-amber-900":"bg-emerald-50 text-emerald-900"}`}>{!active?"เก็บถาวร":pending?"ระหว่างเคลื่อนย้าย":"ใช้งาน"}</span>
                 </div>
                 <p className="break-words text-sm text-slate-700">{w.code} · {w.position}{w.contractor?` · ${w.contractor}`:""}</p>
                 <p className="text-sm text-slate-700">ประเมินแล้ว {total}/{SKILLS.length} ทักษะ{total<SKILLS.length?` · รอประเมิน ${SKILLS.length-total} ทักษะ`:""}{w.assessedAt?` · ${thDate(w.assessedAt)}`:""}</p>
                 {!active&&<p className="break-words text-sm text-slate-700">เหตุผล: {w.archiveReason||"—"}</p>}
-                <div className="flex flex-wrap gap-2">
-                  <button className={secondary} onClick={()=>open("SKILL",w)}>{active&&!pending?"ดูและประเมินทักษะ":"ดูทักษะ"}</button>
-                  <button className={secondary} onClick={()=>open("HISTORY",w)}>ประวัติ</button>
-                  {assessmentTools&&<button className={secondary} onClick={()=>open("ASSESS_TOOLS",w)}>{codeOnlyAssessment?"รูปแรงงาน":w.hasPortrait?"ดูรูปและรหัสเสนอ":"รูปและรหัสเสนอ"}</button>}
-                  {active&&!pending&&<>
-                    <button className={secondary} onClick={()=>open("EDIT",w)}>แก้ไข</button>
-                    <button className={secondary} onClick={()=>open("TRANSFER",w)}>โอนย้าย</button>
-                    <button className={danger} onClick={()=>open("ARCHIVE",w)}>เก็บถาวร</button>
-                  </>}
+                <div className="flex justify-end">
+                  <WorkerActionMenu name={`${w.code} · ${w.name}`} dialogOpen={Boolean(dialog)} actions={[
+                    { label:active&&!pending?"ดูและประเมินทักษะ":"ดูทักษะ", run:()=>open("SKILL",w) },
+                    { label:"ประวัติ", run:()=>open("HISTORY",w) },
+                    ...(assessmentTools ? [{ label:codeOnlyAssessment?"รูปแรงงาน":w.hasPortrait?"ดูรูปและรหัสเสนอ":"รูปและรหัสเสนอ", run:()=>open("ASSESS_TOOLS",w) }] : []),
+                    ...(active&&!pending ? [
+                      { label:"แก้ไข", run:()=>open("EDIT",w) },
+                      { label:"โอนย้าย", run:()=>open("TRANSFER",w) },
+                      { label:"เก็บถาวร", run:()=>open("ARCHIVE",w), danger:true },
+                    ] : []),
+                  ]}/>
                 </div>
               </article>;
             })}
@@ -407,6 +434,10 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         </>}
         </div>)}
       </section>
+      {groupOpen&&project&&<Sheet wide title="โอนย้ายแบบกลุ่ม" close={()=>{if(!busy){setGroupOpen(false);setGroupRoster(null);setError("");}}}>
+        {error&&<p role="alert" className="mb-3 whitespace-pre-line rounded bg-rose-50 p-2 text-sm text-rose-900">{error}</p>}
+        <GroupTransfer source={project} projects={projects} workers={groupRoster??[]} loading={groupRoster===null&&!groupLoadError} loadError={groupLoadError} busy={busy} reload={()=>setGroupRevision(n=>n+1)} onSubmit={submitGroup}/>
+      </Sheet>}
       {dialog&&<Sheet wide={dialog.mode==="QUEUE"||dialog.mode==="ASSESS_TOOLS"} close={()=>{if(!busy){setDialog(null);setAddPortrait(null);setError("");}}} title={({
         ADD:"เพิ่มแรงงานรายคน",EDIT:"แก้ไขรายชื่อ",ARCHIVE:"ยืนยันเก็บเข้าประวัติ",TRANSFER:"สร้างใบงานโอนย้าย",
         SKILL:"ทักษะปัจจุบันและการประเมิน",HISTORY:"ประวัติรายการ",
@@ -470,7 +501,8 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
           void run(async()=>{await api("transfer-decide",json({transferId:decision.order.id,decision:decision.value,reason:form.reason}));
             setNotice(decision.value==="ACCEPT"?"รับแรงงานเข้าโครงการแล้ว":"บันทึกผลใบงานแล้ว แรงงานยังอยู่ต้นทาง");setDecision(null);refresh();});
         }}>
-          <p>{decision.order.workerCode} · {decision.order.workerName}</p>
+          {decision.order.members?<><p className="font-semibold">{decision.value==="ACCEPT"?"รับ" : decision.value==="REJECT"?"ไม่รับ":"ยกเลิกโอน"}ทั้งกลุ่ม {decision.order.members.length} คน</p>
+            <ul className="max-h-40 list-inside list-disc overflow-auto text-sm">{decision.order.members.map(m=><li key={`${m.kind}:${m.workerId}`} className="break-words">{m.workerCode} · {m.workerName}</li>)}</ul></>:<p>{decision.order.workerCode} · {decision.order.workerName}</p>}
           <p className="text-sm">{name(decision.order.sourceProjectId)} → {name(decision.order.destinationProjectId)}</p>
           <Field label={decision.value==="ACCEPT"?"หมายเหตุ (ถ้ามี)":"เหตุผล"}><textarea className={field} required={decision.value!=="ACCEPT"} name="reason" maxLength={400}/></Field>
           <button type="submit" className={primary} disabled={busy}>ยืนยัน</button>

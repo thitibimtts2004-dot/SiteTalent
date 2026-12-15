@@ -58,11 +58,11 @@ with sync_playwright() as p,TemporaryDirectory() as files:
         visible_role(a,"คู่มือสำหรับผู้ดูแล")
         expect(a.get_by_role("heading",name="บัญชีและสิทธิ์",level=2,exact=True)).to_be_visible()
         expect(a.get_by_role("heading",name="ผู้เสนอ: เริ่มจากรหัสพนักงาน",exact=True)).to_have_count(0)
-        assert a.locator("figure img").count()==113
+        assert a.locator("figure img").count()==119
         first=a.locator("figure img").first
         first.scroll_into_view_if_needed()
         assert first.evaluate("async img => {await img.decode();return img.naturalWidth>20}")
-        verify_pdf(a,"Admin",113,files,render=width==1440 and os.environ.get("GUIDE_PRINT_FULL_CHECK")=="1")
+        verify_pdf(a,"Admin",119,files,render=width==1440 and os.environ.get("GUIDE_PRINT_FULL_CHECK")=="1")
         a.get_by_role("link",name="กลับหน้าเข้าสู่ระบบ",exact=True).click()
         expect(a.get_by_role("heading",name="เข้าสู่ระบบ",exact=True)).to_be_visible()
         a.goto(BASE+"/assess",wait_until="domcontentloaded")

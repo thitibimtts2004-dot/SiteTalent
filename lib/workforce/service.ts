@@ -5,14 +5,18 @@ import { ASSESSMENT_PROPOSALS, assessmentSlot } from "../assessment/queue-key";
 import type { Proposal } from "../assessment/contracts";
 import { assessmentCandidate, encodePortrait, writePhotoProposal } from "../assessment/photo-stage";
 import { SKILL_IDS } from "../skills";
+import { MAX_TRANSFER_GROUP_SIZE } from "./types";
 import type {
-  AuditAction, AuditEvent, ImportApplyRequest, ImportIssue, ImportPreview, ImportRequest,
-  RosterScope, Skills, Transfer, TransferDecision, Worker, WorkerInput, WorkerKind, WorkerRef,
+  AuditAction, AuditEvent, CreateTransferGroupRequest, ImportApplyRequest, ImportIssue, ImportPreview, ImportRequest,
+  RosterScope, Skills, Transfer, TransferDecision, TransferMember, Worker, WorkerInput, WorkerKind, WorkerRef,
 } from "./types";
 
 export const MAX_IMPORT_ROWS = 150;
 const PROJECTS = "projects";
 const TRANSFERS = "workforceTransfers";
+// An older release may still run during a rollback. It cannot partially accept
+// groups because its single-worker transfer collection never contains them.
+const TRANSFER_GROUPS = "workforceTransferGroups";
 const AUDIT = "workforceAudit";
 type Store = ReturnType<typeof opsStore>;
 type Tx = Parameters<Parameters<Store["run"]>[0]>[0];
@@ -256,6 +260,31 @@ export async function applyImport(actor: OpsActor, req: ImportApplyRequest, db =
   });
 }
 
+async function assertNoPendingProposals(tx: Tx, w: Worker) {
+  const [score, photo] = await Promise.all([
+    tx.get<Proposal>(ASSESSMENT_PROPOSALS,assessmentSlot(w,"SKILLS")),
+    tx.get<Proposal>(ASSESSMENT_PROPOSALS,assessmentSlot(w,"PHOTO")),
+  ]);
+  const waiting = [score,photo].flatMap(p => p?.status === "PENDING" && p.generation === (w.assignmentGeneration ?? 0)
+    ? [p.type === "SKILLS" ? "คะแนนทักษะ" : "รูปแรงงาน"] : []);
+  if (waiting.length) fail(409,`ยังสร้างใบโอนไม่ได้: มีข้อเสนอ${waiting.join("และ")}รอตรวจ กรุณาอนุมัติหรือไม่รับใน “ตรวจข้อเสนอประเมิน” ของโครงการต้นทางก่อน`);
+}
+
+function transferMember(w: Worker): TransferMember {
+  return { kind: w.kind, workerId: w.id, workerCode: w.code, workerName: w.name };
+}
+
+function writePendingTransfer(tx: Tx, actor: OpsActor, workers: Worker[], transfer: Transfer) {
+  tx.set(transfer.members ? TRANSFER_GROUPS : TRANSFERS, transfer.id, transfer);
+  for (const w of workers) {
+    const pending = next(w, { pendingTransferId: transfer.id }, transfer.createdAt);
+    tx.set(bucket(w.kind), w.id, pending);
+    event(tx, actor, pending, "TRANSFER_REQUEST", transfer.createdAt, { transferId: transfer.id,
+      destinationProjectId: transfer.destinationProjectId, reason: transfer.reason,
+      ...(transfer.members ? { groupSize: transfer.members.length } : {}) });
+  }
+}
+
 export async function createTransfer(actor: OpsActor, req: WorkerRef & { destinationProjectId: string; reason: string }, db = opsStore()) {
   const destination = safeId(req.destinationProjectId);
   const reason = text(req.reason, "เหตุผลการโอนย้าย", 300);
@@ -263,24 +292,53 @@ export async function createTransfer(actor: OpsActor, req: WorkerRef & { destina
     const w = await readWorker(tx, actor, req);
     assertCurrent(w, req.expectedRevision);
     if (w.projectId === destination) fail(400, "เลือกโครงการปลายทางต่างจากต้นทาง");
-    const [, , score, photo] = await Promise.all([
+    await Promise.all([
       findProject(tx,w.projectId,true), findProject(tx,destination,true),
-      tx.get<Proposal>(ASSESSMENT_PROPOSALS,assessmentSlot(w,"SKILLS")),
-      tx.get<Proposal>(ASSESSMENT_PROPOSALS,assessmentSlot(w,"PHOTO")),
+      assertNoPendingProposals(tx, w),
     ]);
-    const waiting = [score,photo].flatMap(p => p?.status === "PENDING" && p.generation === (w.assignmentGeneration ?? 0)
-      ? [p.type === "SKILLS" ? "คะแนนทักษะ" : "รูปแรงงาน"] : []);
-    if (waiting.length) fail(409,`ยังสร้างใบโอนไม่ได้: มีข้อเสนอ${waiting.join("และ")}รอตรวจ กรุณาอนุมัติหรือไม่รับใน “ตรวจข้อเสนอประเมิน” ของโครงการต้นทางก่อน`);
     const at = now(), id = randomUUID();
     const t: Transfer = {
-      id, kind: w.kind, workerId: w.id, workerCode: w.code, workerName: w.name,
+      id, ...transferMember(w),
       sourceProjectId: w.projectId, destinationProjectId: destination, status: "PENDING_RECEIPT",
       reason, createdAt: at, createdBy: actor.id,
     };
-    tx.set(TRANSFERS, t.id, t);
-    const pending = next(w, { pendingTransferId: t.id }, at);
-    tx.set(bucket(w.kind), w.id, pending);
-    event(tx, actor, pending, "TRANSFER_REQUEST", at, { transferId: t.id, destinationProjectId: destination, reason });
+    writePendingTransfer(tx, actor, [w], t);
+    return t;
+  });
+}
+
+export async function createTransferGroup(actor: OpsActor, req: CreateTransferGroupRequest, db = opsStore()) {
+  const source = safeId(req.sourceProjectId), destination = safeId(req.destinationProjectId);
+  assertProjectAccess(actor, source);
+  if (source === destination) fail(400, "เลือกโครงการปลายทางต่างจากต้นทาง");
+  const reason = text(req.reason, "เหตุผลการโอนย้าย", 300);
+  if (!Array.isArray(req.workers) || req.workers.length < 2 || req.workers.length > MAX_TRANSFER_GROUP_SIZE) {
+    fail(400, `เลือกแรงงานตั้งแต่ 2 ถึง ${MAX_TRANSFER_GROUP_SIZE} คนต่อใบงานกลุ่ม`);
+  }
+  const seen = new Set<string>();
+  const refs = req.workers.map((ref) => {
+    if (!ref || typeof ref !== "object") fail(400, "ข้อมูลแรงงานไม่ถูกต้อง");
+    assertKind(ref.kind);
+    const id = safeId(ref.workerId);
+    if (!Number.isSafeInteger(ref.expectedRevision) || ref.expectedRevision < 1) fail(400, "รุ่นรายการไม่ถูกต้อง");
+    const key = `${ref.kind}:${id}`;
+    if (seen.has(key)) fail(400, "เลือกแรงงานรายเดิมซ้ำ");
+    seen.add(key);
+    return { kind: ref.kind, workerId: id, expectedRevision: ref.expectedRevision };
+  });
+  return db.run(async (tx) => {
+    await Promise.all([findProject(tx, source, true), findProject(tx, destination, true)]);
+    const workers = await Promise.all(refs.map(async (ref) => {
+      const w = await readWorker(tx, actor, ref);
+      if (w.projectId !== source || w.kind !== ref.kind || w.id !== ref.workerId) fail(404, "ไม่พบแรงงานในโครงการต้นทาง");
+      assertCurrent(w, ref.expectedRevision);
+      return w;
+    }));
+    await Promise.all(workers.map((w) => assertNoPendingProposals(tx, w)));
+    const members = workers.map(transferMember);
+    const t: Transfer = { id: randomUUID(), ...members[0], members, sourceProjectId: source,
+      destinationProjectId: destination, status: "PENDING_RECEIPT", reason, createdAt: now(), createdBy: actor.id };
+    writePendingTransfer(tx, actor, workers, t);
     return t;
   });
 }
@@ -288,12 +346,13 @@ export async function createTransfer(actor: OpsActor, req: WorkerRef & { destina
 export async function listTransfers(actor: OpsActor, scope: { projectId?: string } = {}, db = opsStore()) {
   if (scope.projectId !== undefined) assertProjectAccess(actor, safeId(scope.projectId));
   const projects = scope.projectId !== undefined ? [scope.projectId] : [...new Set(actor.projectIds)];
+  const collections = [TRANSFERS, TRANSFER_GROUPS];
   const list = actor.role === "ORG_ADMIN" && scope.projectId === undefined
-    ? await db.list<Transfer>(TRANSFERS)
-    : (await Promise.all(projects.flatMap((id) => [
-      db.list<Transfer>(TRANSFERS, { sourceProjectId: id }),
-      db.list<Transfer>(TRANSFERS, { destinationProjectId: id }),
-    ]))).flat();
+    ? (await Promise.all(collections.map((bucket) => db.list<Transfer>(bucket)))).flat()
+    : (await Promise.all(collections.flatMap((bucket) => projects.flatMap((id) => [
+      db.list<Transfer>(bucket, { sourceProjectId: id }),
+      db.list<Transfer>(bucket, { destinationProjectId: id }),
+    ])))).flat();
   return [...new Map(list.map((t) => [t.id, t])).values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -302,23 +361,36 @@ export async function decideTransfer(actor: OpsActor, req: { transferId: string;
   if (!["ACCEPT", "REJECT", "CANCEL"].includes(req.decision)) fail(400, "การตัดสินใจใบงานไม่ถูกต้อง");
   const decisionReason = text(req.reason, "เหตุผล", 300, req.decision !== "ACCEPT");
   return db.run(async (tx) => {
-    const old = await tx.get<Transfer>(TRANSFERS, id);
+    const [single, group] = await Promise.all([tx.get<Transfer>(TRANSFERS, id), tx.get<Transfer>(TRANSFER_GROUPS, id)]);
+    const old = group ?? single;
     if (!old || (!canAccess(actor, old.sourceProjectId) && !canAccess(actor, old.destinationProjectId))) fail(404, "ไม่พบใบงานในขอบเขตที่เข้าถึงได้");
     assertProjectAccess(actor, req.decision === "CANCEL" ? old.sourceProjectId : old.destinationProjectId);
     if (old.status !== "PENDING_RECEIPT") fail(409, "ใบงานนี้ดำเนินการไปแล้ว");
-    const w = await tx.get<Worker>(bucket(old.kind), old.workerId);
-    if (!w || w.projectId !== old.sourceProjectId || w.pendingTransferId !== id || w.status !== "ACTIVE") fail(409, "ทะเบียนแรงงานไม่ตรงกับใบงานนี้");
+    const members = group ? group.members : [old];
+    if (!Array.isArray(members) || single?.members !== undefined || (group && (single || members.length < 2 || members.length > MAX_TRANSFER_GROUP_SIZE ||
+        new Set(members.map((m) => `${m.kind}:${m.workerId}`)).size !== members.length))) {
+      fail(409, "ทะเบียนแรงงานไม่ตรงกับใบงานนี้");
+    }
+    const workers = await Promise.all(members.map(async (m) => {
+      const w = await tx.get<Worker>(bucket(m.kind), m.workerId);
+      if (!w || w.kind !== m.kind || w.id !== m.workerId || w.projectId !== old.sourceProjectId ||
+          w.pendingTransferId !== id || w.status !== "ACTIVE") fail(409, "ทะเบียนแรงงานไม่ตรงกับใบงานนี้");
+      return w;
+    }));
     if (req.decision === "ACCEPT") await findProject(tx, old.destinationProjectId, true);
     const at = now(), accepted = req.decision === "ACCEPT";
     const status = accepted ? "ACCEPTED" : req.decision === "REJECT" ? "REJECTED" : "CANCELLED";
     const t: Transfer = { ...old, status, decidedAt: at, decidedBy: actor.id, ...(decisionReason ? { decisionReason } : {}) };
-    const changed = next(w, { projectId: accepted ? t.destinationProjectId : w.projectId, pendingTransferId: null,
-      ...(accepted ? { assignmentGeneration: (w.assignmentGeneration ?? 0) + 1 } : {}) }, at);
-    tx.set(bucket(w.kind), w.id, changed);
-    tx.set(TRANSFERS, id, t);
-    const details = { transferId: id, sourceProjectId: old.sourceProjectId, destinationProjectId: old.destinationProjectId, reason: decisionReason };
-    event(tx, actor, { ...w, revision: changed.revision }, accepted ? "TRANSFER_ACCEPT" : status === "REJECTED" ? "TRANSFER_REJECT" : "TRANSFER_CANCEL", at, details);
-    if (accepted) event(tx, actor, changed, "TRANSFER_RECEIVE", at, details);
+    tx.set(group ? TRANSFER_GROUPS : TRANSFERS, id, t);
+    const details = { transferId: id, sourceProjectId: old.sourceProjectId, destinationProjectId: old.destinationProjectId, reason: decisionReason,
+      ...(old.members ? { groupSize: old.members.length } : {}) };
+    for (const w of workers) {
+      const changed = next(w, { projectId: accepted ? t.destinationProjectId : w.projectId, pendingTransferId: null,
+        ...(accepted ? { assignmentGeneration: (w.assignmentGeneration ?? 0) + 1 } : {}) }, at);
+      tx.set(bucket(w.kind), w.id, changed);
+      event(tx, actor, { ...w, revision: changed.revision }, accepted ? "TRANSFER_ACCEPT" : status === "REJECTED" ? "TRANSFER_REJECT" : "TRANSFER_CANCEL", at, details);
+      if (accepted) event(tx, actor, changed, "TRANSFER_RECEIVE", at, details);
+    }
     return t;
   });
 }

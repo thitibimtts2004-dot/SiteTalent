@@ -92,7 +92,8 @@ def browser(a,b,w,c):
         for page in (pa,pg):page.on("pageerror",lambda error:errors.append(str(error)))
         pa.goto(BASE+"/login",wait_until="domcontentloaded");entry(pa,GOOD_A,qa.PASSWORD)
         card=pa.locator("article").filter(has_text=COMP)
-        card.get_by_role("button",name="รูปและรหัสเสนอ",exact=True).click()
+        card.get_by_role("button",name="จัดการแรงงาน "+COMP).click()
+        pa.get_by_role("menuitem",name="รูปและรหัสเสนอ",exact=True).click()
         dlg=pa.get_by_role("dialog")
         dlg.get_by_role("button",name="ออกรหัสเสนอครั้งเดียว",exact=True).click()
         access=dlg.get_by_label("รหัสเสนอครั้งเดียวที่ออกให้")
@@ -163,7 +164,8 @@ def browser(a,b,w,c):
         still=qa.workers(a)[0]["skills"]
         assert still["s01"]==0 and still["s02"]==1
         dlg.get_by_role("button",name="ปิด",exact=True).click()
-        card.get_by_role("button",name="ดูรูปและรหัสเสนอ").click()
+        card.get_by_role("button",name="จัดการแรงงาน "+COMP).click()
+        pa.get_by_role("menuitem",name="ดูรูปและรหัสเสนอ",exact=True).click()
         dlg.get_by_role("button",name="เปิดรูปปัจจุบัน").click()
         expect(dlg.get_by_role("img",name="รูปปัจจุบันของแรงงาน")).to_be_visible()
 
@@ -206,7 +208,8 @@ def browser(a,b,w,c):
         expect(pg.get_by_text("คะแนนทักษะ: รอผู้ดูแลอนุมัติ")).to_be_visible()
         expect(pg.get_by_text("รูปแรงงาน: รอผู้ดูแลอนุมัติ")).to_have_count(0)
         pa.get_by_role("tab",name="แรงงานผู้รับเหมา").click()
-        pa.locator("article").filter(has_text=CONT).get_by_role("button",name="รูปและรหัสเสนอ",exact=True).click()
+        pa.locator("article").filter(has_text=CONT).get_by_role("button",name="จัดการแรงงาน "+CONT).click()
+        pa.get_by_role("menuitem",name="รูปและรหัสเสนอ",exact=True).click()
         take_file(pa,dlg.get_by_role("button",name="เลือกรูปจากเครื่อง"),alt,"admin-synthetic.png")
         dlg.get_by_role("button",name="ส่งรูปเข้าคิวตรวจ").click()
         expect(dlg.get_by_text("ส่งรูปเข้าคิวแล้ว",exact=False)).to_be_visible()
@@ -221,7 +224,8 @@ def browser(a,b,w,c):
         dlg.get_by_role("button",name="ปิด",exact=True).click()
         contractor=pa.locator("article").filter(has_text=CONT)
         def transfer():
-            contractor.get_by_role("button",name="โอนย้าย",exact=True).click()
+            contractor.get_by_role("button",name="จัดการแรงงาน "+CONT).click()
+            pa.get_by_role("menuitem",name="โอนย้าย",exact=True).click()
             dlg.get_by_label("โครงการปลายทาง").select_option("site-b")
             dlg.get_by_label("เหตุผล").fill("ทดสอบโอนหลังปิดข้อเสนอ")
             dlg.get_by_role("button",name="ยืนยันสร้างใบงาน").click()
@@ -235,7 +239,7 @@ def browser(a,b,w,c):
         expect(dlg.get_by_text("บันทึกผลตรวจแล้ว")).to_be_visible()
         dlg.get_by_role("button",name="ปิด",exact=True).click()
         transfer()
-        expect(contractor.get_by_text("รอรับโอน",exact=True)).to_be_visible()
+        expect(contractor.get_by_text("ระหว่างเคลื่อนย้าย",exact=True)).to_be_visible()
         order=qa.get(b,"transfers",{"projectId":"site-b"})[0]
         qa.post(b,"transfer-decide",{"transferId":order["id"],"decision":"ACCEPT"})
         assert not qa.workers(a,"site-a","CONTRACTOR")
