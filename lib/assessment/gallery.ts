@@ -6,11 +6,12 @@ import { proposedPhotoId, stagedPhotos, type EncodedPhoto, type StagedPhotoBatch
 
 const MANIFESTS = "workforcePortraits"; // Legacy record is a single {jpeg}.
 const IMAGES = "workforcePortraitImages"; // A document holds at most one normalized JPEG.
-const key = (w: Worker) => `${w.kind}-${w.id}`;
-const imageKey = (w: Worker, id: string) => `${key(w)}-${id}`;
+export type GalleryOwner = Pick<Worker, "kind" | "id" | "hasPortrait" | "portraitVersion">;
+const key = (w: GalleryOwner) => `${w.kind}-${w.id}`;
+const imageKey = (w: GalleryOwner, id: string) => `${key(w)}-${id}`;
 type Manifest = Partial<PortraitGallery> & EncodedPhoto;
 
-export async function loadGallery(db: OpsReader, w: Worker) {
+export async function loadGallery(db: OpsReader, w: GalleryOwner) {
   const record = w.hasPortrait ? await db.get<Manifest>(MANIFESTS,key(w)) : null;
   const legacy = record?.jpeg ? {jpeg:record.jpeg} : null;
   const legacyId = w.portraitVersion || "legacy";
@@ -18,7 +19,7 @@ export async function loadGallery(db: OpsReader, w: Worker) {
   return { gallery:{ids,coverId:record?.coverId ?? (legacy ? legacyId : "")}, legacy };
 }
 
-export async function galleryImage(db: OpsReader, w: Worker, id?: string) {
+export async function galleryImage(db: OpsReader, w: GalleryOwner, id?: string) {
   const { gallery, legacy } = await loadGallery(db,w);
   const selected = id ?? gallery.coverId;
   if (!gallery.ids.includes(selected)) return null;
@@ -26,7 +27,7 @@ export async function galleryImage(db: OpsReader, w: Worker, id?: string) {
 }
 
 export async function approveGallery(
-  tx: OpsTransaction, w: Worker, requestId: string, batch: StagedPhotoBatch | null,
+  tx: OpsTransaction, w: GalleryOwner, requestId: string, batch: StagedPhotoBatch | null,
   requested: unknown, primary: unknown,
 ) {
   const photos = stagedPhotos(batch);
