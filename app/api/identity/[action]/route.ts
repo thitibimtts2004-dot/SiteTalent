@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { loginDestination } from "@/lib/identity/login-navigation";
 import { OpsError } from "@/lib/ops-contract";
 import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
 import {
@@ -42,14 +43,23 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   if (!isPasskey && !Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
   const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
   let expectedOrigin: string;
-  try { expectedOrigin=new URL(rawOrigin).origin; } catch { return new NextResponse(null,{status:500}); }
-  if ((isPasskey && passkeyOrigin()!==expectedOrigin) || request.headers.get("origin")!==expectedOrigin) return new NextResponse(null,{status:403,headers:{"Cache-Control":"private, no-store"}});
+  const rejected=(status:number)=>new NextResponse(
+    action==="login" ? status===403
+      ? "ไม่สามารถส่งแบบฟอร์มจากหน้านี้ได้ กรุณากลับไปเปิดหน้าเข้าสู่ระบบ SiteTalent แล้วลองใหม่"
+      : "หน้าเข้าสู่ระบบขัดข้อง กรุณาติดต่อผู้ดูแลระบบ"
+      : null,
+    {status,headers:{"Cache-Control":"private, no-store","Content-Type":"text/plain; charset=utf-8"}}
+  );
+  try { expectedOrigin=new URL(rawOrigin).origin; } catch { return rejected(500); }
+  if ((isPasskey && passkeyOrigin()!==expectedOrigin) || request.headers.get("origin")!==expectedOrigin) return rejected(403);
   const insecureSynthetic=process.env.SITETALENT_OPS_TEST_MODE==="memory" &&
     /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(expectedOrigin);
   const cookieAttrs={httpOnly:true,secure:!insecureSynthetic,sameSite:"lax" as const,path:"/"};
+  let loginTarget:ReturnType<typeof loginDestination>="/operations";
   const redirect=(path:string, key?:string, message?:string)=>{
     const url=new URL(path,expectedOrigin);
     if (key && message) url.searchParams.set(key,message);
+    if (action==="login" && path==="/login" && loginTarget==="/assess") url.searchParams.set("next",loginTarget);
     const response=NextResponse.redirect(url,303);
     response.headers.set("Cache-Control","no-store");
     return response;
@@ -99,8 +109,9 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       return redirect("/login","notice","ตั้งรหัสผ่านบัญชีผู้ดูแลแล้ว กรุณาเข้าสู่ระบบ");
     }
     if (action==="login") {
+      loginTarget=loginDestination(get("next"));
       const token=await login({email:get("email"),password:get("password")});
-      const response=redirect("/operations");
+      const response=redirect(loginTarget);
       const prior=request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value;
       if (prior) {
         const a=await actorFromToken(token);

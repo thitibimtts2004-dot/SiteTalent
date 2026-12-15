@@ -4,6 +4,7 @@ import { REMEMBERED_BROWSER_COOKIE } from "@/lib/identity/passkey-config";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { assessmentEnabled } from "@/lib/assessment/availability";
+import { loginDestination } from "@/lib/identity/login-navigation";
 import { currentActor } from "@/lib/identity/session";
 import { SiteTalentBrand, SiteTalentMark } from "@/components/SiteTalentBrand";
 import RoleGuideLink from "@/components/RoleGuideLink";
@@ -16,9 +17,10 @@ export const dynamic = "force-dynamic";
 const formInput = "w-full min-w-0 rounded-xl border border-slate-300 bg-white px-4 py-3 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-violet-700 focus:ring-2 focus:ring-violet-700/25";
 
 export default async function LoginPage({ searchParams }: { searchParams: Params }) {
-  if (await currentActor()) redirect("/operations");
-  const remembered = (await cookies()).has(REMEMBERED_BROWSER_COOKIE);
   const status = await searchParams;
+  const destination = loginDestination(status.next);
+  if (await currentActor()) redirect(destination);
+  const remembered = (await cookies()).has(REMEMBERED_BROWSER_COOKIE);
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">
       {status[IDLE_REASON.param] === IDLE_REASON.value && <IdleTimeoutDialog />}
@@ -38,8 +40,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
             <p className="mt-2 text-sm leading-relaxed text-slate-600">ใช้อีเมลที่ลงทะเบียนไว้เพื่อเข้าโครงการของคุณ</p>
           </div>
           <Feedback error={status.error} notice={status.notice} />
-          <PasskeyControls mode="login" remembered={remembered} />
+          <PasskeyControls mode="login" remembered={remembered} destination={destination} />
           <form action="/api/identity/login" method="post" className="space-y-4">
+            <input type="hidden" name="next" value={destination} />
             <div>
               <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">อีเมล</label>
               <input id="login-email" className={formInput} name="email" type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} required />
