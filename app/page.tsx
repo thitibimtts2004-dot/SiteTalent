@@ -37,6 +37,7 @@ export default async function Home({ searchParams }: { searchParams: Search }) {
   const session = await currentSession();
   if (!session) redirect("/login");
   const { actor, idle } = session;
+  if (actor.role==="ASSESSOR") redirect("/assess");
 
   // Null means org-wide access; an empty set means no access to legacy rows.
   const projects = await opsStore().list<OpsProject>("projects", { active: true });

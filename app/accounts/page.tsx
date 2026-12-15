@@ -1,3 +1,5 @@
+import { lmsMode } from "@/lib/identity/lms-mode";
+import { readLmsOptions } from "@/lib/identity/lms-session";
 import { redirect } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
 import WorkspaceShell from "@/components/WorkspaceShell";
@@ -24,12 +26,27 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   const { actor:user, idle }=session;
   if (user.role!=="ORG_ADMIN") redirect("/operations");
   const [status,{accounts,projects}]=await Promise.all([searchParams,adminOverview(user)]);
+  const lms=lmsMode();
+  const registration=lms&&(await readLmsOptions()).registration;
   const active=projects.filter((p)=>p.active);
-  return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle="อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้" wide>
+  return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle={lms?"ออกรหัสเชิญบัญชี LMS และจัดการโครงการ SiteTalent":"อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้"} wide>
     <Feedback error={status.error} notice={status.notice}/>
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <section className="space-y-3" aria-labelledby="users-heading">
         <h2 className="text-lg font-semibold" id="users-heading">บัญชีผู้ใช้งาน</h2>
+        {lms&&<p className="text-sm">บัญชีและสิทธิ์อ้างอิงจาก LMS ไม่มีบัญชี SiteTalent แยก</p>}
+        {registration&&<form action="/api/identity/lms-invite" method="post" className={formClass}>
+          <h3 className="font-semibold">ออกรหัสเชิญ LMS</h3>
+          <Field label="ประเภท"><select name="mode" className={inputClass}><option value="create">ลงทะเบียนบัญชีใหม่</option><option value="link">เพิ่มอีเมลในบัญชีเดิม</option></select></Field>
+          <Field label="Email ของผู้รับ"><input className={inputClass} name="email" type="email" maxLength={254} required/></Field>
+          <Field label="รหัสพนักงาน (บัญชีใหม่)"><input className={inputClass} name="employeeId" maxLength={20}/></Field>
+          <Field label="รหัส UID ของบัญชี LMS (บัญชีเดิม)"><input className={inputClass} name="uid" maxLength={128}/></Field>
+          <Field label="แผนก (บัญชีใหม่)"><select className={inputClass} name="department">{["PD01","PD02","PD03","PD04","PD05","HO","WH"].map(d=><option key={d}>{d}</option>)}</select></Field>
+          <Field label="สิทธิ์ (บัญชีใหม่)"><select className={inputClass} name="roleId"><option value="FM">ผู้เสนอประเมิน (FM)</option><option value="AM">ผู้ดูแลไซต์ (AM)</option></select></Field>
+          <Field label="รหัสโครงการจาก LMS คั่นด้วยจุลภาค (บัญชีใหม่)"><input className={inputClass} name="projectLocationIds" maxLength={3500}/></Field>
+          <label className="flex items-start gap-2 text-sm"><input name="verified" type="checkbox" value="yes" required/>ยืนยันว่าได้ตรวจสอบเจ้าของอีเมลและสิทธิ์แล้ว จะส่งรหัสให้เจ้าของบัญชีในช่องทางส่วนตัว</label>
+          <button type="submit" className={buttonClass}>ออกรหัสเชิญใช้ครั้งเดียว</button>
+        </form>}
         {accounts.map((a)=><article key={a.id} className={formClass}>
           <div><h3 className="font-semibold">{a.displayName}</h3><p className="break-words text-sm text-slate-600">{a.email}</p><p className="mt-1 text-sm text-slate-700">{a.role==="ORG_ADMIN"?"ผู้ดูแลระบบส่วนกลาง":labels[a.status]}</p>
           {a.requestedProjectId && <p className="text-sm text-slate-600">โครงการที่ขอ: {projects.find((p)=>p.id===a.requestedProjectId)?.name??a.requestedProjectId}</p>}</div>

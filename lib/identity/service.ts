@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { type OpsTransaction, opsStore } from "../ops-db";
+import { localIdentityEnabled } from "./lms-mode";
 import { ACTIVITY_MAX_AGE_MS, ACTIVITY_WRITE_MS, SESSION_IDLE_MS, type IdleState } from "./idle-config";
 
 const USERS = "identityUsers";
@@ -267,6 +268,10 @@ export async function changePassword(actor: OpsActor, oldPassword: string, newPa
   });
 }
 export async function adminOverview(actor: OpsActor, store: AuthStore = opsStore()) {
+  if (!localIdentityEnabled()) {
+    if (actor.role!=="ORG_ADMIN") throw new OpsError(403,"สงวนสิทธิ์สำหรับผู้ดูแลระบบส่วนกลาง");
+    return {accounts:[] as AccountSummary[],projects:await store.list<OpsProject>("projects",undefined,500)};
+  }
   activeOrg(await store.get<Account>(USERS, actor.id));
   const [accounts,projects] = await Promise.all([store.list<Account>(USERS, undefined, 500),store.list<OpsProject>("projects", undefined, 500)]);
   return { accounts:accounts.map(accountView).sort((a,b) => Number(b.status==="PENDING")-Number(a.status==="PENDING") || a.displayName.localeCompare(b.displayName,"th")), projects:projects.sort((a,b)=>a.name.localeCompare(b.name,"th")) };
@@ -275,7 +280,8 @@ export async function saveProject(actor: OpsActor, input:OpsProject, store: Auth
   const id=input.id.trim().toLowerCase(),name=input.name.trim(),legacySiteName=(input.legacySiteName??"").trim();
   if (!safeId(id) || !name || name.length>120 || legacySiteName.length>160) throw new OpsError(400,"ข้อมูลโครงการไม่ถูกต้อง ใช้รหัสภาษาอังกฤษ ตัวเลข ขีดหรือขีดล่าง (ไม่เกิน 64 ตัว)");
   await store.run(async (tx) => {
-    activeOrg(await tx.get<Account>(USERS, actor.id));
+    if (localIdentityEnabled()) activeOrg(await tx.get<Account>(USERS, actor.id));
+    else if (actor.role!=="ORG_ADMIN") throw new OpsError(403,"สงวนสิทธิ์สำหรับผู้ดูแลระบบส่วนกลาง");
     const old=await tx.get<OpsProject>("projects",id);
     const previous=old?.legacySiteName ?? "";
     const nextAlias=legacySiteName ? await tx.get<{projectId:string}>(PROJECT_ALIASES,digest(legacySiteName)) : null;

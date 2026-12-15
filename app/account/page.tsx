@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { localIdentityEnabled,LMS_WEB } from "@/lib/identity/lms-mode";
 import { rememberedForAccount } from "@/lib/identity/passkey";
 import { cookies } from "next/headers";
 import PasskeyControls from "@/lib/identity/PasskeyControls";
@@ -14,6 +16,13 @@ export default async function MyAccountPage({searchParams}:{searchParams:Params}
   const session=await currentSession();
   if (!session) redirect("/login");
   const { actor:user, idle }=session;
+  if (!localIdentityEnabled()) return <IdentityShell title="บัญชี LMS" subtitle={user.displayName}>
+    <p>บัญชีและรหัสผ่านจัดการใน LMS เท่านั้น ไม่ต้องตั้งรหัสผ่านแยกใน SiteTalent</p>
+    <div className="mt-4 flex flex-wrap gap-3">
+      <Link className={buttonClass} href={LMS_WEB}>เปิด LMS</Link>
+      <form action="/api/identity/logout" method="post"><button className={buttonClass}>ออกจาก SiteTalent</button></form>
+    </div>
+  </IdentityShell>;
   const remembered=await rememberedForAccount((await cookies()).get(REMEMBERED_BROWSER_COOKIE)?.value,user.id);
   const status=await searchParams;
   const isOrg=user.role==="ORG_ADMIN";

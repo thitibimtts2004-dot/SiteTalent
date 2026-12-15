@@ -3,7 +3,7 @@ export type OpsActor = {
   id: string;
   email: string;
   displayName: string;
-  role: "ORG_ADMIN" | "SITE_ADMIN";
+  role: "ORG_ADMIN" | "SITE_ADMIN" | "ASSESSOR";
   projectIds: string[];
 };
 

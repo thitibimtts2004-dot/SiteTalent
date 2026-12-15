@@ -3,6 +3,7 @@ import { currentActor } from "@/lib/identity/session";
 import type { WorkerKind } from "@/lib/workforce/types";
 import { OpsError, assertProjectAccess } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
+import { assertLocalRosterIntake } from "@/lib/workforce/company-native-lms";
 import { createWorker } from "@/lib/workforce/service";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
 import { MAX_PORTRAIT_UPLOAD, MAX_PORTRAIT_BATCH_BYTES, MAX_PROPOSAL_PHOTOS, type AssessCredential, type ProposalType } from "@/lib/assessment/contracts";
@@ -32,9 +33,10 @@ function origin(req: Request) {
     throw new OpsError(403,"คำขอมาจากแหล่งที่ไม่ได้รับอนุญาต");
   }
 }
-async function admin() {
+async function admin(assessorAllowed=false) {
   const who = await currentActor();
   if (!who) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
+  if (who.role==="ASSESSOR"&&!assessorAllowed) throw new OpsError(403,"บัญชีนี้มีสิทธิ์เสนอประเมินเท่านั้น");
   return who;
 }
 function str(raw: unknown,max: number) {
@@ -120,7 +122,8 @@ function parsedScores(form: FormData) {
 export async function GET(req: Request,ctx: Ctx) {
   if (!assessmentEnabled()) return out({error:"ยังไม่เปิดรับข้อเสนอประเมิน"},404);
   try {
-    const who=await admin(), {action}=await ctx.params, q=new URL(req.url).searchParams;
+    const {action}=await ctx.params, q=new URL(req.url).searchParams;
+    const who=await admin(action==="portrait");
     if (action==="queue") return out(await listPending(who,str(q.get("projectId"),128),str(q.get("type"),12) as ProposalType));
     if (action==="gallery" || action==="portrait") {
       const ref={kind:kind(q.get("kind")),workerId:str(q.get("workerId"),128)};
@@ -147,7 +150,7 @@ export async function POST(req: Request,ctx: Ctx) {
     }
     if (action==="search-workers") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
-      const actor=await admin();
+      const actor=await admin(true);
       budget(req);
       const b=await json(req);
       return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),kind:b.kind===undefined?undefined:kind(b.kind)}));
@@ -186,6 +189,7 @@ export async function POST(req: Request,ctx: Ctx) {
     if (action==="create-worker-photo") {
       const f=await form(req), projectId=str(f.get("projectId"),128), category=kind(f.get("kind"));
       assertProjectAccess(who,projectId);
+      assertLocalRosterIntake(category);
       const code=str(f.get("code"),64), name=str(f.get("name"),140), position=str(f.get("position"),100);
       const contractor=category==="CONTRACTOR" ? str(f.get("contractor"),140) : undefined;
       const picture=await cleanFile(f.get("photo"));

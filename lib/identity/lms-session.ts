@@ -1,0 +1,171 @@
+import { createHash, randomBytes } from "node:crypto";
+import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
+import { isOpsMemoryMode, opsStore } from "../ops-db";
+import { ACTIVITY_MAX_AGE_MS, ACTIVITY_WRITE_MS, SESSION_IDLE_MS, type IdleState } from "./idle-config";
+import { LMS_PROJECT, lmsPrincipal } from "./lms-principal";
+import { lmsMode } from "./lms-mode";
+
+const SESSION_BUCKET = "lmsIdentitySessions";
+export const LMS_SESSION_SECONDS = 55 * 60;
+const PRODUCTION = "https://lms-backend-515109143375.asia-southeast1.run.app";
+const opaque = /^[A-Za-z0-9_-]{43}$/;
+const boundedId = /^[A-Za-z0-9_-]{1,128}$/;
+const tokenShape = /^[A-Za-z0-9._-]{24,8192}$/;
+const hash = (v:string) => createHash("sha256").update(v).digest("hex");
+
+type Link = { lmsId:string; siteTalentId:string };
+type Session = { uid:string; idToken:string; expiresAt:number; activityId:string; lastActivityAt:number; lastWriteAt:number };
+type Scope = { uid:string; aud:string; iss:string; exp:number; name:string; username:string; roleId:string; projectLocationIds:string[] };
+type Store = ReturnType<typeof opsStore>;
+const userError = () => new OpsError(401,"ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่มีสิทธิ์ใน SiteTalent");
+const unavailable = () => new OpsError(503,"ยังเชื่อมระบบ LMS ไม่ได้ กรุณาติดต่อผู้ดูแล");
+
+function endpoint() {
+  if (!lmsMode()) throw unavailable();
+  const local = isOpsMemoryMode();
+  const origin = process.env.SITETALENT_LMS_ORIGIN || PRODUCTION;
+  if ((!local && origin !== PRODUCTION) || (local && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{1,4}$/.test(origin))) throw unavailable();
+  return origin;
+}
+function tokenEndpoint() {
+  const key = process.env.SITETALENT_LMS_FIREBASE_WEB_KEY;
+  if (!key || !/^[A-Za-z0-9_-]{1,120}$/.test(key)) throw unavailable();
+  const localOrigin = process.env.SITETALENT_LMS_AUTH_EMULATOR_ORIGIN;
+  if (isOpsMemoryMode() && (!localOrigin || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{1,4}$/.test(localOrigin))) throw unavailable();
+  if (!isOpsMemoryMode() && localOrigin) throw unavailable();
+  const origin = isOpsMemoryMode() ? localOrigin+"/identitytoolkit.googleapis.com" : "https://identitytoolkit.googleapis.com";
+  return `${origin}/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(key)}`;
+}
+function links(): Link[] {
+  let raw: unknown;
+  try { raw = JSON.parse(process.env.SITETALENT_LMS_PROJECT_MAP || "[]"); } catch { throw unavailable(); }
+  if (!Array.isArray(raw) || raw.length > 200 || raw.some(x => !x || typeof x.lmsId !== "string" ||
+      typeof x.siteTalentId !== "string" || !boundedId.test(x.lmsId) || !boundedId.test(x.siteTalentId)) ||
+      new Set(raw.map(x=>x.lmsId)).size !== raw.length || new Set(raw.map(x=>x.siteTalentId)).size !== raw.length) throw unavailable();
+  return raw;
+}
+
+async function json(url:string, init:RequestInit={}, failure=userError) {
+  const r = await fetch(url, {...init, redirect:"error", cache:"no-store", signal:AbortSignal.timeout(8_000)})
+    .catch(() => { throw unavailable(); });
+  if (r.status >= 500) throw unavailable();
+  if (r.status === 429) throw new OpsError(429,"ลองหลายครั้งเกินไป กรุณารอแล้วลองใหม่");
+  if (!r.ok) throw failure();
+  const body = await r.json().catch(() => { throw unavailable(); });
+  if (!body || typeof body !== "object") throw unavailable();
+  return body;
+}
+const post = (body:Record<string,unknown>, bearer?:string): RequestInit => ({
+  method:"POST", headers:{"Content-Type":"application/json", ...(bearer?{Authorization:`Bearer ${bearer}`}:{})},
+  body:JSON.stringify(body),
+});
+async function scope(idToken:string): Promise<Scope> {
+  if (!tokenShape.test(idToken)) throw userError();
+  const raw = (await json(endpoint()+"/api/auth/sitetalent/scope",{ headers:{Authorization:`Bearer ${idToken}`} })).data;
+  if (!raw || !boundedId.test(raw.uid??"") || raw.aud!==LMS_PROJECT ||
+      raw.iss!==`https://securetoken.google.com/${LMS_PROJECT}` || !Number.isSafeInteger(raw.exp) ||
+      raw.exp*1000<=Date.now() || typeof raw.username!=="string" || typeof raw.name!=="string") throw userError();
+  return raw;
+}
+async function actorFor(idToken:string, store:Store, expectedUid?:string) {
+  const info=await scope(idToken);
+  if (expectedUid && info.uid!==expectedUid) throw userError();
+  const mapped=links();
+  const principal=await lmsPrincipal(idToken,{
+    async verifyIdToken() { return {uid:info.uid,aud:info.aud,iss:info.iss}; }, // only the LMS Admin SDK result
+    async loadProfile(uid) {return uid===info.uid ? {id:uid,isActive:true,roleId:info.roleId,projectLocationIds:info.projectLocationIds}:null;},
+  },mapped).catch(() => {throw userError();});
+  if (principal.role==="GOD" && !(process.env.SITETALENT_LMS_GOD_UIDS??"").split(",").map(s=>s.trim()).includes(principal.uid))
+    throw userError();
+  const active = await Promise.all(principal.projectIds.map(id=>store.get<OpsProject>("projects",id)));
+  const projectIds = active.filter(p=>p?.active).map(p=>p!.id);
+  if (principal.role!=="GOD" && !projectIds.length) throw userError();
+  const actor: OpsActor = { id:`lms_${principal.uid}`, email:"", displayName:info.name||info.username||"บัญชี LMS",
+    role:principal.role==="GOD"?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds };
+  return {actor, info};
+}
+function idle(s:Session|null, now:number): IdleState | null {
+  if (!s || !Number.isSafeInteger(s.expiresAt) || !Number.isSafeInteger(s.lastActivityAt) ||
+      !Number.isSafeInteger(s.lastWriteAt) || !/^[a-f0-9]{32}$/.test(s.activityId)) return null;
+  const idleExpiresAt=Math.min(s.expiresAt,s.lastActivityAt+SESSION_IDLE_MS);
+  return idleExpiresAt>now?{activityId:s.activityId,idleExpiresAt,nextWriteAt:s.lastWriteAt+ACTIVITY_WRITE_MS,checkedAt:now}:null;
+}
+export async function signInLms(username:string, password:string, store=opsStore()) {
+  username=username.trim();
+  if (!username || username.length>254 || !password || Buffer.byteLength(password)>1024) throw userError();
+  const destination=tokenEndpoint();
+  const returned=(await json(endpoint()+"/api/auth/login",post({username,password}))).data;
+  if (!returned || typeof returned.token!=="string" || !tokenShape.test(returned.token) ||
+      typeof returned.user?.id!=="string") throw userError();
+  const exchanged = await json(destination,post({token:returned.token,returnSecureToken:true}));
+  if (typeof exchanged.idToken!=="string") throw userError();
+  const {actor, info}=await actorFor(exchanged.idToken,store,returned.user.id);
+  const token=randomBytes(32).toString("base64url"), now=Date.now();
+  await store.run(async tx=>{ tx.set<Session>(SESSION_BUCKET,hash(token),{
+    uid:info.uid,idToken:exchanged.idToken,expiresAt:Math.min(info.exp*1000,now+LMS_SESSION_SECONDS*1000),
+    activityId:randomBytes(16).toString("hex"),lastActivityAt:now,lastWriteAt:now,
+  }); });
+  return {token, actor};
+}
+async function load(token:string, store:Store, now:number) {
+  if (!opaque.test(token)) return null;
+  const s=await store.get<Session>(SESSION_BUCKET,hash(token));
+  const state=idle(s,now);
+  return s&&state?{s,state}:null;
+}
+export async function getLmsSession(token:string,store=opsStore()) {
+  if (!lmsMode()) return null;
+  try {
+    const valid=await load(token,store,Date.now());
+    if (!valid) return null;
+    const {actor}=await actorFor(valid.s.idToken,store,valid.s.uid);
+    const checked=idle(valid.s,Date.now());
+    return checked?{actor,idle:checked}:null;
+  } catch { return null; }
+}
+export async function recordLmsActivity(token:string,ageMs:number,store=opsStore()) {
+  if (!Number.isSafeInteger(ageMs)||ageMs<0||ageMs>ACTIVITY_MAX_AGE_MS) return null;
+  const valid=await getLmsSession(token,store);
+  if (!valid) return null;
+  const now=Date.now();
+  if (now<valid.idle.nextWriteAt) return valid.idle;
+  return store.run(async tx=>{
+    const current=await tx.get<Session>(SESSION_BUCKET,hash(token));
+    const state=idle(current,Date.now());
+    if (!current||!state||state.activityId!==valid.idle.activityId) return null;
+    const activity=now-ageMs;
+    if (now<state.nextWriteAt||activity<=current.lastActivityAt) return state;
+    const next={...current,lastActivityAt:activity,lastWriteAt:now};
+    tx.set(SESSION_BUCKET,hash(token),next);
+    return idle(next,Date.now());
+  });
+}
+export async function revokeLmsSession(token:string,store=opsStore()) {
+  if (opaque.test(token)) await store.run(async tx=>{tx.delete(SESSION_BUCKET,hash(token));});
+}
+
+export async function readLmsOptions() {
+  try {
+    const data=(await json(endpoint()+"/api/auth/login-options")).data;
+    return {emailEnabled:data?.emailEnabled===true, registration:data?.siteTalentRegistration===true};
+  } catch { return {emailEnabled:false,registration:false}; }
+}
+export async function registerInLms(input:{code:string; username:string; email:string; password:string; name:string}) {
+  const response=await json(endpoint()+"/api/auth/sitetalent/enroll",post(input),()=>
+    new OpsError(400,"ข้อมูลลงทะเบียนหรือรหัสเชิญไม่ถูกต้อง กรุณาตรวจสอบหรือติดต่อผู้ดูแล LMS"));
+  if (response.data?.registered!==true) throw unavailable();
+}
+export async function makeLmsInvitation(token:string, input:Record<string,unknown>,store=opsStore()) {
+  const initial=await load(token,store,Date.now());
+  const allowed=await getLmsSession(token,store);
+  if (!initial || allowed?.actor.role!=="ORG_ADMIN") throw new OpsError(403,"สำหรับผู้ดูแล LMS ที่ได้รับอนุญาตเท่านั้น");
+  if (input.mode==="create") {
+    const mapped=new Set(links().map(x=>x.lmsId));
+    if (!Array.isArray(input.projectLocationIds) || input.projectLocationIds.some(id=>!mapped.has(id)))
+      throw new OpsError(400,"กรุณาระบุรหัสโครงการ LMS ที่เชื่อมไว้แล้ว");
+  }
+  const data=(await json(endpoint()+"/api/auth/sitetalent/invitations",post(input,initial.s.idToken),()=>
+    new OpsError(400,"ออกคำเชิญไม่ได้ กรุณาตรวจสิทธิ์และข้อมูล LMS"))).data;
+  if (!data || !opaque.test(data.code) || !Number.isSafeInteger(data.expiresAt)) throw unavailable();
+  return {code:data.code as string,expiresAt:data.expiresAt as number};
+}
