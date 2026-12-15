@@ -172,7 +172,7 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APP
         <p className="mt-1 break-words text-xs text-slate-700">{p.workerCode} · {kindText[p.kind]} · ส่งจาก{p.source==="ADMIN"?"ผู้ดูแล":"หน้าประเมิน"}</p>
         <p className="mt-1 break-words text-sm text-slate-800"><span className="font-semibold">บริษัทที่สังกัด:</span>{" "}
           {p.companyName||"ไม่พบข้อมูลสังกัดในไซต์นี้"}</p>
-        {p.unverified&&<p className="mt-1 text-xs font-medium text-amber-900">ผู้ส่งใช้รหัสพนักงานเท่านั้น กรุณาตรวจคนและรูปก่อนรับรอง</p>}
+        {p.unverified&&<p className="mt-1 break-words text-xs font-medium text-amber-900">{p.proposerEmployeeCode?`รหัสพนักงานผู้เสนอ: ${p.proposerEmployeeCode} (ผู้เสนอกรอกเอง ยังไม่ยืนยันตัวตน)`:"ยังไม่ยืนยันตัวตนผู้เสนอ"}{p.submittingActorId?" · ส่งจากบัญชีที่เข้าสู่ระบบ":""} กรุณาตรวจข้อมูลก่อนรับรอง</p>}
       </div>
       <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-950">{p.type==="PHOTO"?"รูปใหม่รอตรวจ":"คะแนนรอตรวจ"}</span>
     </header>

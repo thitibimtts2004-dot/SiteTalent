@@ -4,11 +4,13 @@ import { opsStore, type OpsReader, type OpsTransaction } from "../ops-db";
 import { SKILL_IDS } from "../skills";
 import { normalizeWorkerCode, recordWorkerEvent, workforceBucket } from "../workforce/service";
 import { markWorkforceSlices } from "../workforce-read-versions";
+import { workforceServerCache } from "../workforce-server-cache";
+import type { OpsStore } from "../ops-db";
 import type { Worker, WorkerKind, WorkerRef } from "../workforce/types";
 import { ASSESSMENT_PROPOSALS as PROPOSALS } from "./queue-key";
 import { STAGED_PHOTOS, assessmentCandidate as candidate, encodePortrait, writePhotoProposal, workerCompanyName, type StagedPhotoBatch, stagedPhotos } from "./photo-stage";
 import { approveGallery, galleryImage, loadGallery } from "./gallery";
-import { MAX_PROPOSAL_PHOTOS, PROPOSAL_PAGE_SIZE, type WorkerPhotoPreview, type AssessCredential, type Proposal, type ProposeResult, type ScorePatch } from "./contracts";
+import { MAX_PROPOSAL_PHOTOS, PROPOSAL_PAGE_SIZE, type ManagedWorkerChoice, type ManagedWorkerSearch, type ManagedWorkerTarget, type AssessCredential, type Proposal, type ProposeResult, type ScorePatch } from "./contracts";
 
 const GRANTS = "workforceAssessmentGrants";
 
@@ -90,7 +92,7 @@ async function ensureSlot(tx: OpsTransaction, p: Proposal) {
     throw new OpsError(409, p.type === "PHOTO" ? "รูปกำลังรอผู้ดูแลตรวจ กรุณารอผลก่อนส่งรูปใหม่" : "คะแนนกำลังรอผู้ดูแลตรวจ กรุณารอผลก่อนเสนอใหม่");
   }
 }
-type Change = { skills?: unknown; photo?: Buffer; photos?: Buffer[]; note?: unknown };
+type Change = { skills?: unknown; photo?: Buffer; photos?: Buffer[]; note?: unknown; proposerEmployeeCode?: string };
 function changeSet(change: Change) {
   const scores = scorePatch(change.skills ?? {}), entries = Object.entries(scores);
   const note = text(change.note);
@@ -99,9 +101,9 @@ function changeSet(change: Change) {
   if (!entries.length && !photos.length) throw new OpsError(400,"เลือกทักษะหรือแนบรูปอย่างน้อยหนึ่งรายการ");
   return { scores, entries, note, images: photos.map(encodePortrait) };
 }
-function makeProposals(w: Worker, change: ReturnType<typeof changeSet>, unverified = false) {
+function makeProposals(w: Worker, change: ReturnType<typeof changeSet>, identity?: { proposerEmployeeCode: string; submittingActorId?: string }) {
   const { entries, scores, note, images } = change;
-  const source = unverified ? {unverified:true} : {};
+  const source = identity ? {unverified:true,...identity} : {};
   const score = entries.length ? {
     ...candidate(w,"SKILLS","GUEST",note), ...source, skills: scores,
     beforeSkills: Object.fromEntries(entries.map(([id])=>[id,w.skills[id]??null])),
@@ -128,28 +130,62 @@ async function codeMatches(db: OpsReader, code: string) {
   const rows = await Promise.all((["COMPANY","CONTRACTOR"] as const).map(kind=>db.get<Worker>(workforceBucket(kind),id)));
   return rows.filter((w):w is Worker=>!!w&&current(w));
 }
-export async function previewManagedCode(actor: OpsActor, code: string, db = opsStore()): Promise<WorkerPhotoPreview | null> {
+function workerChoice(w: Worker, project: OpsProject): ManagedWorkerChoice {
+  return {kind:w.kind,workerId:w.id,projectId:project.id,projectName:project.name,workerName:w.name,
+    workerCode:w.code,position:w.position,companyName:workerCompanyName(w),hasPortrait:!!w.hasPortrait};
+}
+export async function previewManagedCode(actor: OpsActor, code: string, db = opsStore()): Promise<ManagedWorkerChoice | null> {
   return db.run(async tx=>{
     const matches=(await codeMatches(tx,code)).filter(w=>canAccessProject(actor,w.projectId));
     if (matches.length!==1) return null;
     const w=matches[0], project=await tx.get<OpsProject>("projects",w.projectId);
-    if (!project?.active) return null;
-    const companyName = workerCompanyName(w);
-    return {kind:w.kind,workerId:w.id,projectName:project.name,workerName:w.name,companyName,hasPortrait:!!w.hasPortrait};
+    return project?.active ? workerChoice(w,project) : null;
   });
 }
-/** Write-only intake. Never return a match, conflict, queue status or worker metadata. */
-export async function submitByCode(code: string, change: Change, actor: OpsActor | null, db = opsStore()) {
+/** Filter the whole authorized active-project slice, never the public intake.
+ * Only the result count is capped; an injected store stays isolated in tests. */
+export async function searchManagedWorkers(actor: OpsActor, input:{projectId:string;query:string;employer?:string}, db?:OpsStore): Promise<ManagedWorkerSearch> {
+  const projectId=safeId(input.projectId);
+  assertProjectAccess(actor,projectId);
+  const query=input.query.normalize("NFKC").trim().toLocaleLowerCase("th");
+  const employer=(input.employer??"").normalize("NFKC").trim().toLocaleLowerCase("th");
+  if (query.length>72 || employer.length>140 || /[\p{Cc}\p{Cf}]/u.test(query+employer)) throw new OpsError(400,"คำค้นไม่ถูกต้อง");
+  const source=db??opsStore();
+  const requireActive=async()=>{
+    const project=await source.get<OpsProject>("projects",projectId);
+    if (!project?.active) throw new OpsError(404,"ไม่พบโครงการที่เปิดใช้งาน");
+    return project;
+  };
+  await requireActive();
+  const kinds=["COMPANY","CONTRACTOR"] as const;
+  const lists=await Promise.all(kinds.map(kind=>workforceServerCache.roster(actor,{projectId,kind},db)));
+  const project=await requireActive();
+  const candidates=lists.flat().filter(w=>current(w)&&w.projectId===projectId);
+  const clean=(s:string)=>s.normalize("NFKC").toLocaleLowerCase("th");
+  const employers=[...new Set(candidates.flatMap(w=>workerCompanyName(w)??[]))].sort((a,b)=>a.localeCompare(b,"th"));
+  const filtered=candidates.filter(w=>(!employer||clean(workerCompanyName(w)??"").includes(employer)) &&
+    (!query||clean(w.code).includes(query)||clean(w.name).includes(query)));
+  filtered.sort((a,b)=>Number(clean(b.code)===query)-Number(clean(a.code)===query)||a.name.localeCompare(b.name,"th")||a.code.localeCompare(b.code));
+  return {workers:filtered.slice(0,30).map(w=>workerChoice(w,project)),employers,truncated:filtered.length>30};
+}
+/** Write-only intake. Never return a match, conflict, queue status or worker metadata.
+ * The entered employee code is an unverified claim, even if a site admin submitted it. */
+export async function submitByCode(code: string, change: Change, actor: OpsActor | null, db = opsStore(), target?: ManagedWorkerTarget, subjectKind?: WorkerKind) {
   const prepared=changeSet(change);
+  let proposerEmployeeCode: string;
+  try { proposerEmployeeCode=normalizeWorkerCode(change.proposerEmployeeCode??""); }
+  catch { throw new OpsError(400,"กรอกรหัสพนักงานผู้เสนอให้ถูกต้อง"); }
+  if (target && !actor) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
   await db.run(async tx=>{
     const matches=await codeMatches(tx,code);
-    // Do not route a signed-in assessor to another site's workers. Public submissions
-    // with an ambiguous code are not attached to either worker.
-    const eligible=actor ? matches.filter(w=>canAccessProject(actor,w.projectId)) : matches;
+    // A signed-in assessor cannot submit into another site's queue. Ambiguous
+    // guest codes are never attached; only signed-in users may select a specific result.
+    const eligible=matches.filter(w=>(!actor||canAccessProject(actor,w.projectId))&&(!subjectKind||subjectKind===w.kind)&&
+      (!target||(target.kind===w.kind&&target.workerId===w.id&&target.projectId===w.projectId)));
     if (eligible.length!==1) return;
     const w=eligible[0];
     if (!await activeProject(tx,w.projectId)) return;
-    const {score,picture}=makeProposals(w,prepared,!actor);
+    const {score,picture}=makeProposals(w,prepared,{proposerEmployeeCode,...(actor?{submittingActorId:actor.id}:{})});
     const day=iso().slice(0,10);
     const quota = await tx.get<{day:string; count:number}>(INTAKE_QUOTA,personKey(w));
     const count=quota?.day===day ? quota.count : 0;

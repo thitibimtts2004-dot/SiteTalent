@@ -9,7 +9,7 @@ import { MAX_PORTRAIT_UPLOAD, MAX_PORTRAIT_BATCH_BYTES, MAX_PROPOSAL_PHOTOS, typ
 import { sanitizePortrait } from "@/lib/assessment/portrait";
 import {
   decideProposal, issueAccess, listPending, previewGuest, previewManagedCode, proposeAdminPhoto, readApprovedGallery, readPortrait, readProposedPortrait,
-  revokeAccess, submitByCode, submitGuest,
+  revokeAccess, searchManagedWorkers, submitByCode, submitGuest,
 } from "@/lib/assessment/service";
 
 export const runtime = "nodejs";
@@ -145,6 +145,13 @@ export async function POST(req: Request,ctx: Ctx) {
       budget(req);
       return out(await previewGuest(credential(await json(req))));
     }
+    if (action==="search-workers") {
+      if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
+      const actor=await admin();
+      budget(req);
+      const b=await json(req);
+      return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140)}));
+    }
     if (action==="pick-by-code" || action==="submit-by-code") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
       budget(req);
@@ -154,7 +161,12 @@ export async function POST(req: Request,ctx: Ctx) {
         return out({worker:actor ? await previewManagedCode(actor,code) : null});
       }
       const f=await form(req), code=str(f.get("code"),64);
-      const result=await submitByCode(code,{skills:parsedScores(f),note:f.get("note"),photos:await cleanBatch(f)},actor);
+      const proposerEmployeeCode=str(f.get("proposerEmployeeCode"),64);
+      const selected=f.has("targetId") || f.has("targetKind") || f.has("targetProjectId");
+      if (selected && !actor) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
+      const target=selected ? {kind:kind(f.get("targetKind")),workerId:str(f.get("targetId"),128),projectId:str(f.get("targetProjectId"),128)} : undefined;
+      if (target && actor) assertProjectAccess(actor,target.projectId);
+      const result=await submitByCode(code,{proposerEmployeeCode,skills:parsedScores(f),note:f.get("note"),photos:await cleanBatch(f)},actor,undefined,target,f.has("subjectKind") ? kind(f.get("subjectKind")) : undefined);
       return out(result,202);
     }
     if (action==="submit") {

@@ -24,6 +24,8 @@ with sync_playwright() as api:
     page.get_by_label("รหัสผ่าน",exact=True).fill("QaOnly-Locally-2026!")
     page.get_by_role("button",name="เข้าสู่ระบบ",exact=True).tap()
     expect(page.get_by_role("heading",name="จัดการแรงงานรายโครงการ")).to_be_visible()
+    # Wait for the client guard to install event listeners before advancing the synthetic clock.
+    page.wait_for_function('!!localStorage.getItem("sitetalent:session-activity:v1")')
     clock_file.write_text("31000")
     page.clock.fast_forward(31000)
     assert events == [], events

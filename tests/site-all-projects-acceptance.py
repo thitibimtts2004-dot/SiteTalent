@@ -44,7 +44,7 @@ with sync_playwright() as pw:
     worker=lambda code:admin.locator("article").filter(has=admin.get_by_role("heading",name="ทดสอบ "+code,exact=True))
     expect(worker("ALL-B").get_by_text("โครงการ: โครงการ B",exact=True)).to_be_visible()
     expect(admin.get_by_role("heading",name="ทดสอบ ALL-OFF",exact=True)).to_have_count(0)
-    for title in ["เพิ่มรายคน","นำเข้าจาก Excel","โอนย้ายแบบกลุ่ม"]:
+    for title in ["เพิ่มรายชื่อ","โอนย้ายแบบกลุ่ม"]:
         expect(admin.get_by_role("button",name=title,exact=True)).to_be_disabled()
     action=worker("ALL-B").get_by_role("button",name="จัดการแรงงาน ALL-B · ทดสอบ ALL-B",exact=True)
     action.click()
@@ -86,7 +86,8 @@ with sync_playwright() as pw:
     assert admin.evaluate("document.documentElement.scrollWidth<=innerWidth")
     picker(admin).select_option("site-a")
     admin.get_by_role("button",name="ทะเบียนแรงงาน",exact=True).click()
-    expect(admin.get_by_role("button",name="เพิ่มรายคน",exact=True)).to_be_enabled()
+    admin.get_by_text("เพิ่มรายชื่อ",exact=True).click()
+    expect(admin.get_by_role("button",name="เพิ่มทีละรายชื่อ",exact=True)).to_be_enabled()
     expect(admin.get_by_role("button",name="นำเข้าจาก Excel",exact=True)).to_be_enabled()
     xlsx=qa.workbook(root,"COMPANY",[(f"PAGE-{i:02d}",f"ทดสอบหน้า {i}","ช่างทดสอบ") for i in range(52)])
     preview=qa.import_sheet(root,"preview",xlsx,full=False)

@@ -81,7 +81,7 @@ export interface Transfer extends TransferMember {
   decisionReason?: string;
 }
 
-export type AuditAction = "PHOTO_APPROVE" | "PROPOSAL_REJECT" | "CREATE" | "EDIT" | "ARCHIVE" | "ASSESS" | "TRANSFER_REQUEST" | "TRANSFER_ACCEPT" | "TRANSFER_RECEIVE" | "TRANSFER_REJECT" | "TRANSFER_CANCEL";
+export type AuditAction = "PHOTO_APPROVE" | "PROPOSAL_REJECT" | "CREATE" | "EDIT" | "ARCHIVE" | "RESTORE" | "ASSESS" | "TRANSFER_REQUEST" | "TRANSFER_ACCEPT" | "TRANSFER_RECEIVE" | "TRANSFER_REJECT" | "TRANSFER_CANCEL";
 export interface AuditEvent {
   id: string;
   kind: WorkerKind;

@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
 import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
+import { opsStore } from "@/lib/ops-db";
+import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
 
 export const dynamic = "force-dynamic";
@@ -18,5 +20,8 @@ export default async function AssessPage() {
   if (!assessmentEnabled()) notFound();
   const codeOnly=codeOnlyAssessmentEnabled();
   const session=codeOnly ? await currentSession() : null;
-  return <>{session && <SessionIdleGuard initial={session.idle}/>}<ProposalForm codeOnly={codeOnly} managed={!!session} /></>;
+  const projects=session ? (await opsStore().list<OpsProject>("projects",{active:true}))
+    .filter(p=>canAccessProject(session.actor,p.id)).map(({id,name})=>({id,name}))
+    .sort((a,b)=>a.name.localeCompare(b.name,"th")) : [];
+  return <>{session && <SessionIdleGuard initial={session.idle}/>}<ProposalForm codeOnly={codeOnly} managed={!!session} projects={projects} /></>;
 }

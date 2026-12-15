@@ -15,7 +15,8 @@ CAMERA_SOURCE=os.environ.get("SITETALENT_CAMERA_TEST_SOURCE","chrome")
 
 def add(page,kind,code):
     page.get_by_role("tab",name=("แรงงานบริษัท" if kind=="COMPANY" else "แรงงานผู้รับเหมา"),exact=True).click()
-    page.get_by_role("button",name="เพิ่มรายคน",exact=True).click()
+    page.get_by_text("เพิ่มรายชื่อ",exact=True).click()
+    page.get_by_role("button",name="เพิ่มทีละรายชื่อ",exact=True).click()
     dialog=page.get_by_role("dialog")
     dialog.get_by_label("รหัสแรงงาน",exact=True).fill(code)
     dialog.get_by_label("ชื่อ–นามสกุล",exact=True).fill("แรงงานจำลอง "+code)

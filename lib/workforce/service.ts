@@ -169,6 +169,31 @@ export async function archiveWorker(actor: OpsActor, input: WorkerRef & { reason
   });
 }
 
+/** Restore this exact archived identity to its original, still enabled project. */
+export async function restoreWorker(
+  actor:OpsActor,input:Required<WorkerRef>&{projectId:string},db=opsStore(),
+) {
+  const projectId=safeId(input.projectId);
+  assertProjectAccess(actor,projectId);
+  if(!Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<1)fail(400,"รุ่นรายการไม่ถูกต้อง");
+  return db.run(async tx=>{
+    const old=await readWorker(tx,actor,input);
+    // Registries use a unique normalized code as document ID per category:
+    // never create a second record or accept a noncanonical duplicate.
+    if(old.projectId!==projectId||old.kind!==input.kind||old.id!==input.workerId||
+      old.id!==workerId(normalizeWorkerCode(old.code))||old.status!=="ARCHIVED"||old.pendingTransferId||
+      old.revision!==input.expectedRevision)fail(409,"คืนกลับไม่ได้ รายการเปลี่ยนแล้วหรือมีใบงานค้าง กรุณาโหลดใหม่");
+    await findProject(tx,projectId,true);
+    const {archivedAt,archiveReason,...retained}=old,at=now();
+    // Retired proposal capabilities/previous assignment cannot reactivate on restore.
+    const restored=next(retained,{status:"ACTIVE",assignmentGeneration:(old.assignmentGeneration??0)+1},at);
+    tx.set(bucket(restored.kind),restored.id,restored);
+    markWorkforceSlices(tx,{projectId,panel:restored.kind});
+    event(tx,actor,restored,"RESTORE",at,{source:"FORM",previousArchivedAt:archivedAt??null,previousArchiveReason:archiveReason??null});
+    return restored;
+  });
+}
+
 /** A preview never writes. In apply this same calculation issues all reads before any writes. */
 async function reconcile(reader: Reader, actor: OpsActor, req: ImportRequest): Promise<ImportPreview> {
   const projectId = safeId(req.projectId);

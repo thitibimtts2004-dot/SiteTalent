@@ -11,3 +11,10 @@ env:
     value: https://sitetalent--sitetalent-b9bb5.asia-southeast1.hosted.app
     availability:
       - RUNTIME
+
+  # Public proposals are blind; the entered proposer code is not authentication.
+  # Signed-in search remains restricted to the account's assigned active sites.
+  - variable: SITETALENT_ASSESSMENT_CODE_ONLY
+    value: "true"
+    availability:
+      - RUNTIME

@@ -5,7 +5,7 @@ import { OpsError, type OpsActor } from "../ops-contract";
 import { createMemoryOpsStore } from "../ops-db";
 import { archiveWorker, createTransfer, createWorker, decideTransfer, getHistory, listRoster, saveAssessment } from "../workforce/service";
 import { sanitizePortrait } from "./portrait";
-import { decideProposal, issueAccess, listPending, previewGuest, previewManagedCode, proposeAdminPhoto, readApprovedGallery, readPortrait, readProposedPortrait, revokeAccess, submitByCode, submitGuest } from "./service";
+import { decideProposal, issueAccess, listPending, previewGuest, previewManagedCode, proposeAdminPhoto, readApprovedGallery, readPortrait, readProposedPortrait, revokeAccess, searchManagedWorkers, submitByCode, submitGuest } from "./service";
 
 const team=(id:string):OpsActor=>({id,email:id+"@example.invalid",displayName:id,role:"SITE_ADMIN",projectIds:[id]});
 const a=team("A"), b=team("B");
@@ -163,20 +163,20 @@ test("register with portrait is atomic, project scoped and cannot overwrite an e
 test("admin-only code lookup stays in site; anonymous intake is blind and never overwrites either queue",async()=>{
   const {db}=await fixture();
   const worker=await createWorker(b,{code:"QA-R6-CT",name:"Synthetic B",position:"QA",kind:"CONTRACTOR",contractor:"QA",projectId:"B"},db);
-  const unknown=await submitByCode("MISSING",{skills:{s01:1}},null,db);
-  assert.deepEqual(await submitByCode("QA-001",{skills:{s01:1}},null,db),unknown); // ambiguous across categories
+  const unknown=await submitByCode("MISSING",{proposerEmployeeCode:"EMP-QA",skills:{s01:1}},null,db);
+  assert.deepEqual(await submitByCode("QA-001",{proposerEmployeeCode:"EMP-QA",skills:{s01:1}},null,db),unknown); // ambiguous across categories
   assert.equal((await listPending(a,"A","SKILLS",db)).length,0);
   assert.equal(await previewManagedCode(a,worker.code,db),null);
   assert.deepEqual(await previewManagedCode(b,worker.code.toLowerCase(),db),{
-    kind:"CONTRACTOR",workerId:worker.id,workerName:worker.name,projectName:"B",companyName:"QA",hasPortrait:false,
+    kind:"CONTRACTOR",workerId:worker.id,workerName:worker.name,workerCode:worker.code,projectId:"B",projectName:"B",position:"QA",companyName:"QA",hasPortrait:false,
   });
   const sample=await picture("#782112");
-  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:0},photos:[sample,sample,sample]},a,db),unknown);
+  assert.deepEqual(await submitByCode(worker.code,{proposerEmployeeCode:"EMP-QA",skills:{s01:0},photos:[sample,sample,sample]},a,db),unknown);
   assert.equal((await listPending(b,"B","SKILLS",db)).length,0);
-  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:0},photos:[sample,sample,sample]},null,db),unknown);
-  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:2}},null,db),unknown); // pending conflict
+  assert.deepEqual(await submitByCode(worker.code,{proposerEmployeeCode:"EMP-QA",skills:{s01:0},photos:[sample,sample,sample]},null,db),unknown);
+  assert.deepEqual(await submitByCode(worker.code,{proposerEmployeeCode:"EMP-QA",skills:{s01:2}},null,db),unknown); // pending conflict
   const [score]=await listPending(b,"B","SKILLS",db), [photo]=await listPending(b,"B","PHOTO",db);
-  assert.equal(score.skills?.s01,0);assert.equal(score.unverified,true);
+  assert.equal(score.skills?.s01,0);assert.equal(score.unverified,true);assert.equal(score.proposerEmployeeCode,"EMP-QA");assert.equal(score.submittingActorId,undefined);
   assert.equal(photo.photoCount,3);assert.equal(photo.unverified,true);
   await assert.rejects(readProposedPortrait(a,photo.id,photo.requestId,db,2),status(404));
   assert.deepEqual(await readProposedPortrait(b,photo.id,photo.requestId,db,2),sample);
@@ -187,12 +187,49 @@ test("admin-only code lookup stays in site; anonymous intake is blind and never 
   assert.equal((await listPending(b,"B","SKILLS",db)).length,1);
   await decideProposal(b,{...score,decision:"REJECT"},db);
   for (let i=0;i<2;i++) {
-    await submitByCode(worker.code,{skills:{s01:1}},null,db);
+    await submitByCode(worker.code,{proposerEmployeeCode:"EMP-QA",skills:{s01:1}},null,db);
     const [next]=await listPending(b,"B","SKILLS",db);
     await decideProposal(b,{...next,decision:"REJECT"},db);
   }
-  assert.deepEqual(await submitByCode(worker.code,{skills:{s01:2}},null,db),unknown);
+  assert.deepEqual(await submitByCode(worker.code,{proposerEmployeeCode:"EMP-QA",skills:{s01:2}},null,db),unknown);
   assert.equal((await listPending(b,"B","SKILLS",db)).length,0);
+});
+
+test("operator search only in permitted site; targeted duplicate and guest category remain write-only",async()=>{
+  const {db,w}=await fixture();
+  await assert.rejects(searchManagedWorkers(a,{projectId:"B",query:"QA"},db),status(403));
+  const secret=await createWorker(b,{code:"SECRET-B",name:"Synthetic Hidden",position:"QA",kind:"CONTRACTOR",contractor:"Secret employer",projectId:"B"},db);
+  const local=await createWorker(a,{code:"QA-MATCH",name:"Synthetic Alpha",position:"QA",kind:"CONTRACTOR",contractor:"QA Employer",projectId:"A"},db);
+  const match=await searchManagedWorkers(a,{projectId:"A",query:"alpha",employer:"qa employ"},db);
+  assert.equal(match.workers[0]?.workerId,local.id);
+  assert.ok(!JSON.stringify(match).includes(secret.name));
+  assert.ok(!match.employers.includes(secret.contractor));
+  const duplicate=await searchManagedWorkers(a,{projectId:"A",query:w.code},db);
+  assert.equal(duplicate.workers.length,2);
+  const selected={kind:"COMPANY" as const,workerId:w.id,projectId:"A"};
+  const change={proposerEmployeeCode:"EMP-REF",skills:{s01:1}};
+  await assert.rejects(submitByCode(w.code,change,null,db,selected),status(401));
+  await assert.rejects(submitByCode(w.code,{skills:{s01:1}},null,db),status(400));
+  assert.deepEqual(await submitByCode(w.code,change,a,db,selected),{received:true});
+  const [first]=await listPending(a,"A","SKILLS",db);
+  assert.equal(first.kind,"COMPANY");assert.equal(first.proposerEmployeeCode,"EMP-REF");
+  assert.equal(first.unverified,true);assert.equal(first.submittingActorId,a.id);
+  assert.deepEqual(await submitByCode(w.code,change,null,db,undefined,"CONTRACTOR"),{received:true});
+  assert.ok((await listPending(a,"A","SKILLS",db)).some(p=>p.kind==="CONTRACTOR"));
+});
+
+test("name search covers a project with more than 150 workers and refreshes the cache on a write",async()=>{
+  const {db}=await fixture();
+  for(let i=0;i<151;i++) {
+    await createWorker(a,{code:`QA-${200+i}`,name:`Synthetic regular worker ${i}`,position:"QA",kind:"COMPANY",projectId:"A"},db);
+  }
+  assert.equal((await searchManagedWorkers(a,{projectId:"A",query:"late worker"},db)).workers.length,0);
+  const late=await createWorker(a,{code:"QA-ZZ",name:"Synthetic late worker",position:"QA",kind:"COMPANY",projectId:"A"},db);
+  assert.equal((await searchManagedWorkers(a,{projectId:"A",query:"late worker"},db)).workers[0]?.workerId,late.id);
+  const broad=await searchManagedWorkers(a,{projectId:"A",query:"worker"},db);
+  assert.equal(broad.workers.length,30);assert.equal(broad.truncated,true);
+  await db.run(async tx=>tx.set("projects","A",{id:"A",name:"A",active:false}));
+  await assert.rejects(searchManagedWorkers(a,{projectId:"A",query:"late worker"},db),status(404));
 });
 
 test("lazy migration and hard ten-photo limit; explicit admin choice deletes only discarded bytes",async()=>{
