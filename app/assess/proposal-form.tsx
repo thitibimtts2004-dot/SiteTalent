@@ -19,7 +19,7 @@ const blank:AssessCredential={kind:"COMPANY",code:"",accessCode:""};
 
 function FlowSteps({index,codeOnly}:{index:1|2|3;codeOnly:boolean}) {
   return <ol aria-label="ขั้นตอนการเสนอ" className="mb-5 grid grid-cols-3 gap-1 text-center text-xs sm:text-sm">
-    {[codeOnly?"กรอกรหัส":"ยืนยันแรงงาน","ใส่ข้อเสนอ","ส่งสำเร็จ"].map((name,i)=><li key={name} aria-current={index===i+1?"step":undefined}
+    {[codeOnly?"เลือกแรงงาน":"ยืนยันแรงงาน","ใส่ข้อเสนอ","ส่งสำเร็จ"].map((name,i)=><li key={name} aria-current={index===i+1?"step":undefined}
       className={"rounded-lg px-1 py-2 font-semibold "+(index===i+1?"bg-violet-100 text-violet-950":"bg-slate-50 text-slate-600")}>
       {i+1}. {name}
     </li>)}
@@ -205,11 +205,16 @@ export default function ProposalForm({codeOnly,managed,projects}:{codeOnly:boole
           </label>}
           <div>
             <label htmlFor="assess-subject-code" className="block text-sm font-medium">{codeOnly?"รหัสแรงงานที่ถูกประเมิน":"รหัสแรงงาน"}</label>
-            <div className="flex items-end gap-2">
-              <input id="assess-subject-code" ref={start} className={field} value={credential.code} onChange={e=>{setSelectedWorker(null);setCredential({...credential,code:e.target.value});}} required maxLength={64} autoComplete="off" autoCapitalize="characters" spellCheck={false}/>
+            <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
+              <input id="assess-subject-code" ref={start} className={field+" sm:flex-1"} value={credential.code} onChange={e=>{setSelectedWorker(null);setCredential({...credential,code:e.target.value});}} required maxLength={64} autoComplete="off" autoCapitalize="characters" spellCheck={false}/>
               {codeOnly&&managed&&projects.length>0&&<button type="button" className={subtle+" shrink-0"} onClick={()=>setSearchOpen(true)} disabled={busy}>ค้นหาแรงงาน</button>}
             </div>
           </div>
+          {codeOnly&&!managed&&<div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+            <p className="text-sm font-semibold text-violet-950">จำรหัสแรงงานไม่ได้?</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-700">ทีมงานที่มีสิทธิ์ค้นชื่อและเปิดการ์ดแรงงานของโครงการได้หลังเข้าสู่ระบบ จากนั้นกลับมาหน้านี้แล้วกด «ค้นหาแรงงาน»</p>
+            <Link href="/login" prefetch={false} className={subtle+" mt-2"}>เข้าสู่ระบบเพื่อค้นหาแรงงาน</Link>
+          </div>}
           {codeOnly&&!managed&&<label className="block text-sm font-medium">ประเภทแรงงานที่ถูกประเมิน (ถ้าทราบ)
             <select className={field} value={subjectKind} onChange={e=>setSubjectKind(e.target.value as AssessCredential["kind"]|"")}>
               <option value="">ไม่ระบุ</option><option value="COMPANY">แรงงานบริษัท</option><option value="CONTRACTOR">แรงงานผู้รับเหมา</option>

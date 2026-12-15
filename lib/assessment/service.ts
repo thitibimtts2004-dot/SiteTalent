@@ -144,7 +144,7 @@ export async function previewManagedCode(actor: OpsActor, code: string, db = ops
 }
 /** Filter the whole authorized active-project slice, never the public intake.
  * Only the result count is capped; an injected store stays isolated in tests. */
-export async function searchManagedWorkers(actor: OpsActor, input:{projectId:string;query:string;employer?:string}, db?:OpsStore): Promise<ManagedWorkerSearch> {
+export async function searchManagedWorkers(actor: OpsActor, input:{projectId:string;query:string;employer?:string;kind?:WorkerKind}, db?:OpsStore): Promise<ManagedWorkerSearch> {
   const projectId=safeId(input.projectId);
   assertProjectAccess(actor,projectId);
   const query=input.query.normalize("NFKC").trim().toLocaleLowerCase("th");
@@ -157,7 +157,7 @@ export async function searchManagedWorkers(actor: OpsActor, input:{projectId:str
     return project;
   };
   await requireActive();
-  const kinds=["COMPANY","CONTRACTOR"] as const;
+  const kinds: readonly WorkerKind[] = input.kind ? [input.kind] : ["COMPANY","CONTRACTOR"];
   const lists=await Promise.all(kinds.map(kind=>workforceServerCache.roster(actor,{projectId,kind},db)));
   const project=await requireActive();
   const candidates=lists.flat().filter(w=>current(w)&&w.projectId===projectId);
