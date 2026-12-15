@@ -120,7 +120,7 @@ export default function ProposalForm({codeOnly,managed,projects}:{codeOnly:boole
           <p className="mt-4 max-w-xs text-sm leading-relaxed text-violet-100">{codeOnly?"กรอกรหัสพนักงานผู้เสนอและรหัสแรงงานที่ถูกประเมิน เลือกส่งคะแนน รูป หรือส่งทั้งสองอย่างได้เลย":"ไม่ต้องมีบัญชี ยืนยันแรงงานก่อน แล้วเลือกส่งเฉพาะคะแนน เฉพาะรูป หรือส่งทั้งสองพร้อมกัน"}</p>
         </div><div className="hidden lg:block"><SiteTalentMark gridId="site-assess-grid"/></div></>}
         <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3">
-        <Link href={managed?"/operations":"/login"} prefetch={false}
+        <Link href={managed?"/operations":"/login?next=%2Fassess"} prefetch={false}
           className="relative z-10 inline-flex min-h-11 items-center self-start rounded-lg px-1 text-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-violet-700 lg:text-violet-100">
           {managed?"กลับไปจัดการแรงงาน":"สำหรับผู้ดูแล: เข้าสู่ระบบ"}
         </Link>
@@ -213,7 +213,7 @@ export default function ProposalForm({codeOnly,managed,projects}:{codeOnly:boole
           {codeOnly&&!managed&&<div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
             <p className="text-sm font-semibold text-violet-950">จำรหัสแรงงานไม่ได้?</p>
             <p className="mt-1 text-xs leading-relaxed text-slate-700">ทีมงานที่มีสิทธิ์ค้นชื่อและเปิดการ์ดแรงงานของโครงการได้หลังเข้าสู่ระบบ จากนั้นกลับมาหน้านี้แล้วกด «ค้นหาแรงงาน»</p>
-            <Link href="/login" prefetch={false} className={subtle+" mt-2"}>เข้าสู่ระบบเพื่อค้นหาแรงงาน</Link>
+            <Link href="/login?next=%2Fassess" prefetch={false} className={subtle+" mt-2"}>เข้าสู่ระบบเพื่อค้นหาแรงงาน</Link>
           </div>}
           {codeOnly&&!managed&&<label className="block text-sm font-medium">ประเภทแรงงานที่ถูกประเมิน (ถ้าทราบ)
             <select className={field} value={subjectKind} onChange={e=>setSubjectKind(e.target.value as AssessCredential["kind"]|"")}>

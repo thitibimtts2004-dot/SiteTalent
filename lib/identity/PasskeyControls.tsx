@@ -15,7 +15,7 @@ async function post(action:string, value?:object|string) {
   return result;
 }
 
-export default function PasskeyControls({mode,remembered}:{mode:"login"|"account";remembered:boolean}) {
+export default function PasskeyControls({mode,remembered,destination="/operations"}:{mode:"login"|"account";remembered:boolean;destination?:"/operations"|"/assess"}) {
   const [supported,setSupported]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -36,7 +36,7 @@ export default function PasskeyControls({mode,remembered}:{mode:"login"|"account
           const optionsJSON=await post("passkey-login-start");
           const result=await startAuthentication({optionsJSON});
           await post("passkey-login-finish",result);
-          window.location.replace("/operations");
+          window.location.replace(destination);
         })}>{busy?"กำลังยืนยัน…":"เข้าสู่ระบบด้วย Passkey"}</button>
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
       <p className="text-center text-sm text-slate-600">หรือเข้าสู่ระบบด้วยรหัสผ่านด้านล่าง</p>
