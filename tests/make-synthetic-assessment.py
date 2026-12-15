@@ -1,4 +1,4 @@
-import json, os
+import json, os, sys
 from pathlib import Path
 from collections import Counter
 if (os.environ.get("SITETALENT_OPS_TEST_MODE") != "memory"
@@ -12,6 +12,8 @@ inputs=[
  ('QA-002','ผู้ทดสอบเบตา','ไซต์ทดสอบ A','ทีมทดสอบ X','ช่าง B',{'s01':1}),
  ('QA-003','ผู้ทดสอบแกมมา','ไซต์ทดสอบ B','ทีมทดสอบ Y','ช่าง A',{'s03':2}),
 ]
+if "--with-cross-site-cohort" in sys.argv:
+ inputs.extend((f"PRIVATE-B-WORKER-{i}",f"ทดสอบภาคใต้ {i}", "ไซต์ทดสอบ B", "ทีมทดสอบ Y", "ช่าง A", {"s01": 2}) for i in range(1,6))
 workers=[]
 for code,name,site,contractor,position,levels in inputs:
  skills={s:levels.get(s,0) for s in ids}

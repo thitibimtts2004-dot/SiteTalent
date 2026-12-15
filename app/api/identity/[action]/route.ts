@@ -3,8 +3,11 @@ import { OpsError } from "@/lib/ops-contract";
 import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
 import {
   changePassword, claimOwnerSetup, login, normalizeEmail, register, revokeToken, saveAccount, saveProject, recordSessionActivity,
-  SESSION_SECONDS, takeAttempt, type AccountStatus,
+  SESSION_SECONDS, actorFromToken, takeAttempt, type AccountStatus,
 } from "@/lib/identity/service";
+
+import { passkeyOrigin, REMEMBERED_BROWSER_COOKIE, REMEMBERED_BROWSER_SECONDS } from "@/lib/identity/passkey-config";
+import { startEnrollment, finishEnrollment, startPasskeyLogin, finishPasskeyLogin, forgetPasskeyBrowser, rememberedForAccount } from "@/lib/identity/passkey";
 
 export const runtime = "nodejs";
 const redirects: Record<string, string> = {
@@ -13,7 +16,8 @@ const redirects: Record<string, string> = {
   "project-save":"/accounts", "user-save":"/accounts", activity:"/login",
 };
 
-async function smallForm(request: NextRequest) {
+const passkeyActions = new Set(["passkey-enroll-start","passkey-enroll-finish","passkey-login-start","passkey-login-finish","passkey-forget"]);
+async function smallForm(request: NextRequest, limit=8192) {
   if (!request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") || !request.body) {
     throw new OpsError(400, "แบบฟอร์มไม่ถูกต้อง");
   }
@@ -23,7 +27,7 @@ async function smallForm(request: NextRequest) {
     const chunk=await reader.read();
     if (chunk.done) break;
     size+=chunk.value.byteLength;
-    if (size>8192) {
+    if (size>limit) {
       void reader.cancel();
       throw new OpsError(400, "แบบฟอร์มใหญ่เกินกำหนด");
     }
@@ -34,11 +38,12 @@ async function smallForm(request: NextRequest) {
 
 export async function POST(request:NextRequest,{params}:{params:Promise<{action:string}>}) {
   const {action}=await params;
-  if (!Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
+  const isPasskey=passkeyActions.has(action);
+  if (!isPasskey && !Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
   const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
   let expectedOrigin: string;
   try { expectedOrigin=new URL(rawOrigin).origin; } catch { return new NextResponse(null,{status:500}); }
-  if (request.headers.get("origin")!==expectedOrigin) return new NextResponse(null,{status:403,headers:{"Cache-Control":"private, no-store"}});
+  if ((isPasskey && passkeyOrigin()!==expectedOrigin) || request.headers.get("origin")!==expectedOrigin) return new NextResponse(null,{status:403,headers:{"Cache-Control":"private, no-store"}});
   const insecureSynthetic=process.env.SITETALENT_OPS_TEST_MODE==="memory" &&
     /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(expectedOrigin);
   const cookieAttrs={httpOnly:true,secure:!insecureSynthetic,sameSite:"lax" as const,path:"/"};
@@ -50,8 +55,35 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     return response;
   };
   try {
-    const form=await smallForm(request);
+    const form=await smallForm(request,isPasskey ? 24576 : 8192);
     const get=(k:string)=>form.get(k)??"";
+    if (isPasskey) {
+      const origin=expectedOrigin;
+      const session=request.cookies.get(SESSION_COOKIE)?.value ?? "";
+      const browser=request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value;
+      const json=(body:object)=>NextResponse.json(body,{headers:{"Cache-Control":"private, no-store"}});
+      if (action==="passkey-forget") {
+        if (!(await currentActor())) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
+        await forgetPasskeyBrowser(browser);
+        const response=json({ok:true});
+        response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
+        return response;
+      }
+      if (action==="passkey-enroll-start") return json(await startEnrollment({session,origin,password:get("password")}));
+      if (action==="passkey-enroll-finish") {
+        const token=await finishEnrollment({session,origin,existing:browser,response:JSON.parse(get("credential"))});
+        const response=json({ok:true});
+        response.cookies.set(REMEMBERED_BROWSER_COOKIE,token,{...cookieAttrs,maxAge:REMEMBERED_BROWSER_SECONDS});
+        return response;
+      }
+      if (session && await currentActor()) throw new OpsError(409,"บัญชีเข้าสู่ระบบอยู่แล้ว กรุณากลับไปหน้าทะเบียน");
+      if (action==="passkey-login-start") return json(await startPasskeyLogin(browser??"",origin));
+      const token=await finishPasskeyLogin({browser:browser??"",origin,response:JSON.parse(get("credential"))});
+      if (!token) throw new OpsError(401,"ใช้ Passkey ไม่ได้ กรุณาเข้าสู่ระบบด้วยรหัสผ่าน");
+      const response=json({ok:true});
+      response.cookies.set(SESSION_COOKIE,token,{...cookieAttrs,maxAge:SESSION_SECONDS});
+      return response;
+    }
     if (action==="activity") {
       const headers={"Cache-Control":"private, no-store"};
       const token=request.cookies.get(SESSION_COOKIE)?.value;
@@ -69,6 +101,14 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     if (action==="login") {
       const token=await login({email:get("email"),password:get("password")});
       const response=redirect("/operations");
+      const prior=request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value;
+      if (prior) {
+        const a=await actorFromToken(token);
+        if (!a || !(await rememberedForAccount(prior,a.id))) {
+          await forgetPasskeyBrowser(prior);
+          response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
+        }
+      }
       response.cookies.set(SESSION_COOKIE,token,{...cookieAttrs,maxAge:SESSION_SECONDS});
       return response;
     }
@@ -82,7 +122,9 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     if (action==="logout") {
       const token=request.cookies.get(SESSION_COOKIE)?.value;
       if (token) await revokeToken(token);
+      await forgetPasskeyBrowser(request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value);
       const response=redirect("/login","notice","ออกจากระบบแล้ว");
+      response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
       response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
       return response;
     }
@@ -92,6 +134,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       if (get("newPassword")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน");
       await changePassword(user,get("oldPassword"),get("newPassword"));
       const response=redirect("/login","notice","เปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบใหม่");
+      response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
       response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
       return response;
     }
@@ -103,6 +146,8 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     await saveAccount(user,{userId:get("userId"),status:get("status") as AccountStatus,projectIds:form.getAll("projectIds")});
     return redirect("/accounts","notice","บันทึกสิทธิ์บัญชีแล้ว");
   } catch (e) {
+    if (isPasskey) return NextResponse.json({error:e instanceof OpsError ? e.message : "ไม่สามารถยืนยัน Passkey ได้ กรุณาลองใหม่หรือใช้รหัสผ่าน"},
+      {status:e instanceof OpsError ? e.status : e instanceof SyntaxError ? 400 : 503,headers:{"Cache-Control":"private, no-store"}});
     if (action==="activity") return NextResponse.json({error:"ตรวจสอบเซสชันไม่ได้"},{status:e instanceof OpsError ? e.status : 503,headers:{"Cache-Control":"private, no-store"}});
     const message=e instanceof OpsError ? e.message : "ไม่สามารถดำเนินการได้ กรุณาลองใหม่หรือติดต่อผู้ดูแลระบบ";
     return redirect(redirects[action],"error",message);

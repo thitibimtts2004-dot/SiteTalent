@@ -9,6 +9,7 @@ import { assessmentRequest } from "@/lib/assessment/client";
 import { WorkerAssessmentTools, AssessmentQueue } from "./assessment-panels";
 import { SKILLS } from "@/lib/skills";
 import { SKILL_STATUS_LABELS, skillStatusLabel } from "@/lib/skillStatus";
+import type { AllProjectsPage } from "@/lib/workforce/all-projects";
 import type { AuditEvent, ImportPreview, Skills, Transfer, Worker, WorkerKind } from "@/lib/workforce/types";
 
 type Project = { id: string; name: string };
@@ -16,6 +17,8 @@ type Tab = WorkerKind | "TRANSFERS";
 type ImportMode = "WORKBOOK" | "LEGACY";
 type Preview = ImportPreview & { part?: number; parts?: number; total?: number; sourceVersion?: string };
 type Dialog = { mode: "ADD" | "EDIT" | "ARCHIVE" | "TRANSFER" | "SKILL" | "HISTORY" | "ASSESS_TOOLS" | "QUEUE"; worker?: Worker };
+const ALL_PROJECTS = "*"; // Not a valid database project ID.
+type ReadValue=Worker[]|Transfer[]|AllProjectsPage<Worker|Transfer>;
 const workforceTabs: readonly WorkerKind[] = ["COMPANY", "CONTRACTOR"];
 const kindName: Record<WorkerKind,string> = { COMPANY: "แรงงานบริษัท", CONTRACTOR: "แรงงานผู้รับเหมา" };
 const transferName: Record<Transfer["status"],string> = {
@@ -41,6 +44,10 @@ async function request<T>(action: string, opt?: RequestInit): Promise<T> {
   return body;
 }
 const json = (body: unknown): RequestInit => ({ method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body) });
+const rosterActions=(projectId:string,kinds:readonly WorkerKind[]) =>
+  [...new Set(kinds)].flatMap(panel=>[false,true].map(archived=>workforceReadAction({projectId,panel,archived})));
+const transferActions=(source:string,destination:string) =>
+  [source,destination].map(projectId=>workforceReadAction({projectId,panel:"TRANSFERS"}));
 function required(form: HTMLFormElement) { return Object.fromEntries(new FormData(form)) as Record<string,string>; }
 
 function Field({ label, children }: { label:string; children:ReactNode }) {
@@ -58,13 +65,15 @@ function Sheet({ title, close, children, wide = false }: {title:string;close:()=
   </dialog>;
 }
 
-export default function Operations({ projects, managed, assessmentTools, codeOnlyAssessment }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; assessmentTools:boolean; codeOnlyAssessment:boolean }) {
+export default function Operations({ projects, managed, allowAllProjects=false, assessmentTools, codeOnlyAssessment }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean }) {
   const [projectId,setProjectId]=useState(managed[0]?.id ?? "");
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
   const [search,setSearch]=useState("");
-  const [readCache]=useState(() => createWorkforceReadCache<Worker[]|Transfer[]>());
-  const [snapshot,setSnapshot]=useState<{action:string;value:Worker[]|Transfer[]}|null>(null);
+  const freshAction=useRef<string|null>(null);
+  const [readCache]=useState(() => createWorkforceReadCache<ReadValue>());
+  const [snapshot,setSnapshot]=useState<{action:string;value:ReadValue}|null>(null);
+  const [pageTrail,setPageTrail]=useState<string[]>([""]);
   const [dialog,setDialog]=useState<Dialog|null>(null);
   const [addPortrait,setAddPortrait]=useState<File|null>(null);
   const [takingPortrait,setTakingPortrait]=useState(false);
@@ -92,18 +101,38 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   const [groupRevision,setGroupRevision]=useState(0);
   const category:WorkerKind=tab==="TRANSFERS"?"COMPANY":tab;
   const project=managed.find(p=>p.id===projectId);
+  const allProjects=allowAllProjects&&projectId===ALL_PROJECTS;
   const name=(id:string)=>projects.find(p=>p.id===id)?.name ?? id;
-  const loadAction=projectId ? workforceReadAction(tab==="TRANSFERS"
+  const pageCursor=pageTrail.at(-1)??"";
+  const allParams=new URLSearchParams({scope:"all"});
+  if(tab!=="TRANSFERS"){allParams.set("kind",tab);if(archived)allParams.set("archive","yes");}
+  if(pageCursor)allParams.set("cursor",pageCursor);
+  const loadAction=allProjects ? (tab==="TRANSFERS"?"transfers?":"roster?")+allParams : projectId ? workforceReadAction(tab==="TRANSFERS"
     ? { projectId, panel: tab }
     : { projectId, panel: tab, archived }) : "";
   const value=snapshot?.action===loadAction ? snapshot.value : undefined;
+  const allPage=allProjects&&value&&!Array.isArray(value)?value:undefined;
+  const activeSiteIds=new Set(allPage?.activeProjectIds??managed.map(p=>p.id));
+  const records=Array.isArray(value)?value:allPage?.items;
   // A new scope is pending even during the render before its effect begins.
   const loading=pendingRead || (!!loadAction && value===undefined && !error);
-  const workers=useMemo(() => tab==="TRANSFERS" ? [] : (value as Worker[] | undefined) ?? [], [tab,value]);
-  const orders=tab==="TRANSFERS" ? (value as Transfer[] | undefined) ?? [] : [];
+  const workers=useMemo(() => tab==="TRANSFERS" ? [] : (records as Worker[] | undefined) ?? [], [tab,records]);
+  const orders=tab==="TRANSFERS" ? (records as Transfer[] | undefined) ?? [] : [];
   const refresh=()=>{
+    freshAction.current=allProjects?null:loadAction;
     readCache.clear(); setSnapshot(null); setLoading(Boolean(loadAction));
+    if(allProjects)setPageTrail([""]);
     setRevision(n=>n+1);
+  };
+  const refreshChanged=(actions:string[])=>{
+    readCache.invalidate(actions);
+    // Aggregate pages combine several slice revisions; invalidate all locally
+    // cached aggregate pages rather than serving stale cursor results.
+    readCache.invalidateWhere(key=>key.includes("?scope=all"));
+    if(allProjects||actions.includes(loadAction)){
+      setSnapshot(null);setLoading(true);setRevision(n=>n+1);
+    }
+    if(groupOpen&&rosterActions(projectId,workforceTabs).some(action=>actions.includes(action)))setGroupRevision(n=>n+1);
   };
   const resetPreview=()=>{setPreview(null);setSelected([]);setReason("");};
   const closeImport=()=>{setImportMode(null);setFile(null);setPart(1);resetPreview();};
@@ -132,12 +161,14 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   },[readCache]);
   useEffect(() => {
     if (!loadAction) {setLoading(false);return;}
+    const fresh=freshAction.current===loadAction;
+    freshAction.current=null;
     let current=true;
     setError("");
     const cached=readCache.peek(loadAction);
     if(cached!==undefined){setSnapshot({action:loadAction,value:cached});setLoading(false);return;}
     setLoading(true);setSnapshot(null);
-    void readCache.read(loadAction,signal=>api<Worker[]|Transfer[]>(loadAction,{signal}))
+    void readCache.read(loadAction,signal=>api<ReadValue>(fresh?loadAction+"&fresh=yes":loadAction,{signal}))
       .then(value=>{if(current)setSnapshot({action:loadAction,value});})
       .catch(e=>{if(current&&e?.name!=="AbortError")setError(e instanceof Error?e.message:"ดำเนินการไม่ได้");})
       .finally(()=>{if(current)setLoading(false);});
@@ -145,7 +176,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   },[loadAction,revision,api,readCache]);
 
   useEffect(()=>{
-    if(!groupOpen||!projectId)return;
+    if(!groupOpen||!projectId||allProjects)return;
     let current=true;
     setGroupRoster(null);setGroupLoadError("");
     void Promise.all(workforceTabs.map(kind=>{
@@ -154,12 +185,14 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
     })).then(rows=>{if(current)setGroupRoster(rows.flat() as Worker[]);})
       .catch(e=>{if(current)setGroupLoadError(e instanceof Error&&e.name!=="AbortError"?e.message:"ยังโหลดรายชื่อไม่สำเร็จ");});
     return ()=>{current=false;};
-  },[groupOpen,groupRevision,projectId,api,readCache]);
+  },[groupOpen,groupRevision,projectId,allProjects,api,readCache]);
 
   const shown=useMemo(()=>{
     const q=search.trim().toLocaleLowerCase("th");
-    return q ? workers.filter(w=>[w.code,w.name,w.position,w.contractor].some(v=>v.toLocaleLowerCase("th").includes(q))) : workers;
-  },[search,workers]);
+    const projectNames=new Map(projects.map(p=>[p.id,p.name]));
+    return q ? workers.filter(w=>[w.code,w.name,w.position,w.contractor,...(allProjects?[projectNames.get(w.projectId)??w.projectId]:[])]
+      .some(v=>v.toLocaleLowerCase("th").includes(q))) : workers;
+  },[search,workers,allProjects,projects]);
   const incoming=orders.filter(o=>o.destinationProjectId===projectId);
   const outgoing=orders.filter(o=>o.sourceProjectId===projectId);
   const run=async (work:()=>Promise<void>)=>{
@@ -171,9 +204,10 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   const selectPage=(next:Tab,id=projectId)=>{
     if(next===tab && id===projectId)return;
     setNotice("");setError("");setLoading(true);
-    setTab(next);setProjectId(id);setSearch("");setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);closeImport();
+    setTab(next);setProjectId(id);setPageTrail([""]);setSearch("");setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);closeImport();
   };
   const open=(mode:Dialog["mode"],worker?:Worker)=>{
+    if(allProjects&&(mode==="ADD"||mode==="QUEUE"))return;
     setError("");setAddPortrait(null);setDialog({mode,worker});
     if(mode==="SKILL") setSkills({...worker?.skills});
     if(mode==="HISTORY" && worker){
@@ -184,6 +218,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   const submitWorker=(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault();if(!dialog||(dialog.mode==="ADD"&&takingPortrait))return;
     const values=required(e.currentTarget), w=dialog.worker;
+    if(!w&&!project)return;
     const common=w?{kind:w.kind,workerId:w.id,expectedRevision:w.revision}:{kind:category,projectId};
     const route={ADD:"worker-create",EDIT:"worker-edit",ARCHIVE:"worker-archive",TRANSFER:"transfer-create",SKILL:"assessment",HISTORY:"",ASSESS_TOOLS:"",QUEUE:""}[dialog.mode];
     if(!route)return;
@@ -195,7 +230,10 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         body.set("photo",portrait);
         await assessmentRequest("create-worker-photo",body);
       }else await api(route,json({...values,...common,...(dialog.mode==="SKILL"?{skills}:{})}));
-      setDialog(null);setAddPortrait(null);refresh();
+      setDialog(null);setAddPortrait(null);
+      const source=w?.projectId??projectId;
+      refreshChanged([...rosterActions(source,[w?.kind??category]),
+        ...(dialog.mode==="TRANSFER"?transferActions(source,values.destinationProjectId):[])]);
       setNotice(portrait?"เพิ่มแรงงานแล้ว · รูปอยู่ในคิวรออนุมัติ":
         dialog.mode==="TRANSFER"?"สร้างใบงานแล้ว แรงงานยังอยู่ต้นทางจนกว่าปลายทางจะกดรับ":
         dialog.mode==="ARCHIVE"?"เก็บเข้าประวัติแล้ว ไม่ได้ลบข้อมูล":"บันทึกแล้ว");
@@ -226,13 +264,16 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
       result=await api("import-apply",{method:"POST",body});
     }
     const next=importMode==="LEGACY" && preview.parts && part<preview.parts ? part+1 : null;
-    resetPreview();refresh();
+    resetPreview();
+    if(result.added||result.archived)refreshChanged(rosterActions(projectId,[category]));
     if(next) setPart(next); else closeImport();
     setNotice(`เพิ่ม ${result.added} · คงเดิม ${result.unchanged} · เก็บเข้าประวัติ ${result.archived}${next ? " · ตรวจชุดถัดไปก่อนยืนยัน" : ""}`);
   });
   const submitGroup=(input:GroupTransferInput)=>void run(async()=>{
     await api<Transfer>("transfer-group-create",json(input));
-    setGroupOpen(false);setGroupRoster(null);refresh();
+    setGroupOpen(false);setGroupRoster(null);
+    refreshChanged([...rosterActions(input.sourceProjectId,input.workers.map(w=>w.kind)),
+      ...transferActions(input.sourceProjectId,input.destinationProjectId)]);
     setNotice(`ส่งใบงานโอนแบบกลุ่ม ${input.workers.length} คนแล้ว ทั้งหมดยังอยู่ต้นทางจนกว่าปลายทางจะกดรับ`);
   });
 
@@ -256,10 +297,10 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
   };
   const tabId=(kind:WorkerKind)=>`${navigationId}-tab-${kind}`;
   const panelId=(kind:WorkerKind)=>`${navigationId}-panel-${kind}`;
-  const showOrders=(items:Transfer[],direction:"incoming"|"outgoing")=>(
+  const showOrders=(items:Transfer[],direction:"incoming"|"outgoing"|"all")=>(
     <div className="space-y-3">
-      <h3 className="font-semibold">{direction==="incoming"?"งานเข้าที่ต้องรับ":"ใบงานที่ส่งออก"}</h3>
-      {items.length===0&&<p className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-600">ยังไม่มีใบงาน</p>}
+      <h3 className="font-semibold">{direction==="all"?"ใบงานทุกโครงการ":direction==="incoming"?"งานเข้าที่ต้องรับ":"ใบงานที่ส่งออก"}</h3>
+      {items.length===0&&<p className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-600">{direction==="all"?"ไม่พบใบงานในหน้านี้":"ยังไม่มีใบงาน"}</p>}
       {items.map(o=> <article key={o.id} className={`space-y-2 rounded-xl border p-4 ${o.members?"border-teal-300 border-l-4 bg-teal-50":"border-slate-200 bg-white"}`}>
         <div className="flex flex-wrap justify-between gap-2">
           <h4 className="break-words font-semibold">{o.members?`โอนย้ายแบบกลุ่ม · ${o.members.length} คน`:<>{o.workerName} <span className="text-sm text-slate-600">· {o.workerCode}</span></>}</h4>
@@ -271,10 +312,15 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         <p className="text-xs text-slate-600">ใบงาน {o.id.slice(0,8)} · {thDate(o.createdAt)}{o.decidedAt?` · ดำเนินการ ${thDate(o.decidedAt)}`:""}</p>
         {o.decisionReason&&<p className="break-words text-sm text-slate-700">{o.decisionReason}</p>}
         {o.status==="PENDING_RECEIPT"&&<div className="flex flex-wrap gap-2">
-          {direction==="incoming"?<>
+          {(direction==="incoming"||(direction==="all"&&activeSiteIds.has(o.destinationProjectId)))&&<>
+            {direction==="all"&&<span className="w-full text-xs font-medium text-slate-600">ดำเนินการที่ปลายทาง: {name(o.destinationProjectId)}</span>}
             <button className={primary} onClick={()=>setDecision({order:o,value:"ACCEPT"})}>รับเข้าโครงการ</button>
             <button className={secondary} onClick={()=>setDecision({order:o,value:"REJECT"})}>ไม่รับ</button>
-          </>:<button className={secondary} onClick={()=>setDecision({order:o,value:"CANCEL"})}>ยกเลิกใบงาน</button>}
+          </>}
+          {(direction==="outgoing"||(direction==="all"&&activeSiteIds.has(o.sourceProjectId)))&&<>
+            {direction==="all"&&<span className="w-full text-xs font-medium text-slate-600">ดำเนินการที่ต้นทาง: {name(o.sourceProjectId)}</span>}
+            <button className={secondary} onClick={()=>setDecision({order:o,value:"CANCEL"})}>ยกเลิกใบงาน</button>
+          </>}
         </div>}
       </article>)}
     </div>
@@ -285,6 +331,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="ขอบเขตงาน">
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
           <Field label="โครงการก่อสร้าง"><select className={field} value={projectId} onChange={e=>selectPage(tab,e.target.value)} disabled={busy}>
+            {allowAllProjects&&<option value={ALL_PROJECTS}>ทุกโครงการ</option>}
             {managed.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
           </select></Field>
           <button type="button" className={secondary} onClick={refresh} disabled={busy||loading}
@@ -292,6 +339,9 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
           <p id={`${navigationId}-refresh-help`} className="text-xs text-slate-600 sm:col-span-2">
             หากมีคนอื่นเพิ่งแก้ไขข้อมูลหรือรับโอน กดรีเฟรชเพื่อดูข้อมูลล่าสุด
           </p>
+          {allProjects&&<p className="rounded-lg bg-violet-50 p-2 text-sm text-violet-900 sm:col-span-2">
+            มุมมองรวมแสดงเฉพาะโครงการที่เปิดใช้งาน หากต้องการเพิ่มรายคน นำเข้า Excel โอนแบบกลุ่ม หรือตรวจข้อเสนอ ให้เลือกโครงการเดียวก่อน
+          </p>}
         </div>
         <div className={`grid grid-cols-1 gap-2 border-t border-slate-200 pt-4 ${assessmentTools?"sm:grid-cols-3":"sm:grid-cols-2"}`} role="group" aria-label="พื้นที่ทำงาน">
           <button type="button" disabled={busy} id={`${navigationId}-roster-switch`} aria-pressed={tab!=="TRANSFERS"}
@@ -300,14 +350,15 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
           <button type="button" disabled={busy} id={`${navigationId}-transfer-switch`} aria-pressed={tab==="TRANSFERS"}
             aria-controls={`${navigationId}-transfer-area`} className={tab==="TRANSFERS"?primary:secondary}
             onClick={()=>{if(tab!=="TRANSFERS")selectPage("TRANSFERS");}}>ใบงานรับโอน</button>
-          {assessmentTools&&<button type="button" disabled={busy} className={secondary} onClick={()=>open("QUEUE")}>ตรวจข้อเสนอประเมิน</button>}
+          {assessmentTools&&<button type="button" disabled={busy||allProjects} className={secondary} onClick={()=>open("QUEUE")}>ตรวจข้อเสนอประเมิน</button>}
         </div>
       </section>
       {notice&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
       {error&&!dialog&&!decision&&!groupOpen&&<p role="alert" className="whitespace-pre-line rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {loading&&<p role="status" className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">กำลังโหลดข้อมูล…</p>}
       <section id={`${navigationId}-transfer-area`} aria-labelledby={`${navigationId}-transfer-switch`} hidden={tab!=="TRANSFERS"}>
-        {tab==="TRANSFERS"&&<div className="grid gap-4 md:grid-cols-2">
+        {tab==="TRANSFERS"&&allProjects&&!loading&&showOrders(orders,"all")}
+        {tab==="TRANSFERS"&&!allProjects&&<div className="grid gap-4 md:grid-cols-2">
           {showOrders(incoming,"incoming")}{showOrders(outgoing,"outgoing")}
         </div>}
       </section>
@@ -330,15 +381,16 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
-            <button className={primary} onClick={()=>open("ADD")}>เพิ่มรายคน</button>
-            <button type="button" className={secondary} disabled={busy||projects.every(p=>p.id===projectId)} onClick={()=>{setError("");setGroupLoadError("");setGroupRoster(null);setGroupOpen(true);}}>โอนย้ายแบบกลุ่ม</button>
+            <button className={primary} disabled={allProjects} onClick={()=>open("ADD")}>เพิ่มรายคน</button>
+            <button type="button" className={secondary} disabled={busy||allProjects||projects.every(p=>p.id===projectId)} onClick={()=>{setError("");setGroupLoadError("");setGroupRoster(null);setGroupOpen(true);}}>โอนย้ายแบบกลุ่ม</button>
             {!importMode&&<a className={secondary} href={`/api/workforce/template?kind=${category}`}>ดาวน์โหลดเทมเพลต Excel</a>}
-            <button className={secondary} onClick={()=>{closeImport();setImportMode("WORKBOOK");setError("");}}>นำเข้าจาก Excel</button>
+            <button className={secondary} disabled={allProjects} onClick={()=>{closeImport();setImportMode("WORKBOOK");setError("");}}>นำเข้าจาก Excel</button>
             {category==="CONTRACTOR"&&project?.hasLegacy&&<button className={secondary} onClick={()=>{closeImport();setImportMode("LEGACY");setError("");}}>ตรวจรายชื่อและทักษะจากระบบเดิม</button>}
           </div>
           <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="min-w-0 flex-1"><Field label="ค้นหาในทะเบียน"><input className={field} value={search} onChange={e=>setSearch(e.target.value)} placeholder="ชื่อ รหัส ตำแหน่ง หรือผู้รับเหมา"/></Field></div>
-            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> รวมรายชื่อเก็บถาวร</label>
+            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={archived} onChange={e=>{setArchived(e.target.checked);setPageTrail([""]);}}/> รวมรายชื่อเก็บถาวร</label>
+            {allProjects&&<p className="w-full text-xs text-slate-600">ค้นหาภายในหน้านี้ด้วยชื่อ รหัส ตำแหน่ง ผู้รับเหมา หรือชื่อโครงการ</p>}
           </div>
         </section>
         {importMode&&<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="ตรวจรายการก่อนนำเข้า">
@@ -401,7 +453,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
           </div>}
         </section>}
         <section aria-label="รายชื่อแรงงาน">
-          <p role="status" className="mb-2 text-sm text-slate-600">{shown.length} รายชื่อ</p>
+          <p role="status" className="mb-2 text-sm text-slate-600">{shown.length} รายชื่อ{allProjects?"ในหน้านี้":""}</p>
           {!loading&&shown.length===0&&<p className="rounded-xl border bg-white p-4 text-slate-700">ไม่พบรายชื่อตามเงื่อนไข</p>}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {shown.map(w=>{
@@ -413,6 +465,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
                   <span className={`rounded-full px-2 py-1 text-xs font-semibold ${!active?"bg-slate-100 text-slate-800":pending?"bg-amber-100 text-amber-900":"bg-emerald-50 text-emerald-900"}`}>{!active?"เก็บถาวร":pending?"ระหว่างเคลื่อนย้าย":"ใช้งาน"}</span>
                 </div>
                 <p className="break-words text-sm text-slate-700">{w.code} · {w.position}{w.contractor?` · ${w.contractor}`:""}</p>
+                {allProjects&&<p className="w-fit rounded-full bg-violet-50 px-2 py-1 text-xs font-medium text-violet-900">โครงการ: {name(w.projectId)}</p>}
                 <p className="text-sm text-slate-700">ประเมินแล้ว {total}/{SKILLS.length} ทักษะ{total<SKILLS.length?` · รอประเมิน ${SKILLS.length-total} ทักษะ`:""}{w.assessedAt?` · ${thDate(w.assessedAt)}`:""}</p>
                 {!active&&<p className="break-words text-sm text-slate-700">เหตุผล: {w.archiveReason||"—"}</p>}
                 <div className="flex justify-end">
@@ -434,6 +487,11 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         </>}
         </div>)}
       </section>
+      {allProjects&&(pageTrail.length>1||allPage?.next)&&<nav aria-label="หน้ารายการทุกโครงการ" className="flex flex-wrap items-center gap-2">
+        <button type="button" className={secondary} disabled={busy||loading||pageTrail.length<2} onClick={()=>setPageTrail(p=>p.slice(0,-1))}>หน้าก่อนหน้า</button>
+        <span aria-live="polite" className="px-2 text-sm text-slate-700">หน้า {pageTrail.length}</span>
+        <button type="button" className={secondary} disabled={busy||loading||!allPage?.next} onClick={()=>{if(allPage?.next)setPageTrail(p=>[...p,allPage.next!]);}}>หน้าถัดไป</button>
+      </nav>}
       {groupOpen&&project&&<Sheet wide title="โอนย้ายแบบกลุ่ม" close={()=>{if(!busy){setGroupOpen(false);setGroupRoster(null);setError("");}}}>
         {error&&<p role="alert" className="mb-3 whitespace-pre-line rounded bg-rose-50 p-2 text-sm text-rose-900">{error}</p>}
         <GroupTransfer source={project} projects={projects} workers={groupRoster??[]} loading={groupRoster===null&&!groupLoadError} loadError={groupLoadError} busy={busy} reload={()=>setGroupRevision(n=>n+1)} onSubmit={submitGroup}/>
@@ -445,7 +503,7 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
       })[dialog.mode]}>
         {error&&<p role="alert" className="mb-3 whitespace-pre-line rounded bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
         {dialog.worker&&<p className="mb-3 break-words font-semibold">{dialog.worker.code} · {dialog.worker.name}</p>}
-        {dialog.mode==="ASSESS_TOOLS"&&dialog.worker?<WorkerAssessmentTools worker={dialog.worker} codeOnly={codeOnlyAssessment}/>:dialog.mode==="QUEUE"?<AssessmentQueue key={projectId} projectId={projectId} onChanged={refresh}/>:dialog.mode==="HISTORY"?<div className="space-y-2">
+        {dialog.mode==="ASSESS_TOOLS"&&dialog.worker?<WorkerAssessmentTools worker={dialog.worker} codeOnly={codeOnlyAssessment}/>:dialog.mode==="QUEUE"?<AssessmentQueue key={projectId} projectId={projectId} onChanged={kind=>refreshChanged(rosterActions(projectId,[kind]))}/>:dialog.mode==="HISTORY"?<div className="space-y-2">
           {!historyLoaded?<p>กำลังโหลดประวัติ…</p>:history.length===0?<p>ยังไม่มีประวัติ</p>:
             history.map(h=><article className="rounded border border-slate-200 p-2 text-sm" key={h.id}>
               <p className="font-medium">{({CREATE:"เพิ่มทะเบียน",EDIT:"แก้ไข",ARCHIVE:"เก็บถาวร",ASSESS:"ประเมินทักษะ",PHOTO_APPROVE:"อนุมัติรูปแรงงาน",PROPOSAL_REJECT:"ไม่รับข้อเสนอประเมิน",TRANSFER_REQUEST:"ขอโอน",TRANSFER_ACCEPT:"ส่งออกจากไซต์",TRANSFER_RECEIVE:"รับเข้าไซต์",TRANSFER_REJECT:"ไม่รับโอน",TRANSFER_CANCEL:"ยกเลิกโอน"})[h.action]}</p>
@@ -461,17 +519,18 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
             <Field label="รหัสแรงงาน"><input name="code" className={field} required maxLength={64} defaultValue={dialog.worker?.code} disabled={dialog.mode==="EDIT"}/></Field>
             <Field label="ชื่อ–นามสกุล"><input name="name" className={field} required maxLength={120} defaultValue={dialog.worker?.name}/></Field>
             <Field label="ตำแหน่ง"><input name="position" className={field} required maxLength={120} defaultValue={dialog.worker?.position}/></Field>
-            {category==="CONTRACTOR"&&<Field label="บริษัทผู้รับเหมา"><input name="contractor" className={field} required maxLength={140} defaultValue={dialog.worker?.contractor}/></Field>}
-            <p className="text-sm text-slate-700">{kindName[category]} · {name(projectId)}</p>
+            {(dialog.worker?.kind??category)==="CONTRACTOR"&&<Field label="บริษัทผู้รับเหมา"><input name="contractor" className={field} required maxLength={140} defaultValue={dialog.worker?.contractor}/></Field>}
+            <p className="text-sm text-slate-700">{kindName[dialog.worker?.kind??category]} · {name(dialog.worker?.projectId??projectId)}</p>
             {dialog.mode==="ADD"&&assessmentTools&&<WorkerPortraitPicker value={addPortrait} onChange={photo=>{setAddPortrait(photo);setError("");}} onTaking={setTakingPortrait} disabled={busy}/>}
           </>}
           {dialog.mode==="ARCHIVE"&&<p className="text-sm text-slate-700">จะออกจากรายชื่อที่ใช้งาน แต่ระเบียนและประวัติทักษะยังอยู่ในระบบ</p>}
           {dialog.mode==="TRANSFER"&&<>
+            <p className="text-sm font-medium text-slate-800">โครงการต้นทาง: {name(dialog.worker?.projectId??projectId)}</p>
             <Field label="โครงการปลายทาง"><select name="destinationProjectId" className={field} required defaultValue="">
               <option value="" disabled>เลือกโครงการปลายทาง</option>
-              {projects.filter(p=>p.id!==projectId).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+              {projects.filter(p=>p.id!==(dialog.worker?.projectId??projectId)).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
             </select></Field>
-            <p className="text-sm text-slate-700">แรงงานยังอยู่ที่ {name(projectId)} จนกว่าโครงการปลายทางจะกดรับใบงาน</p>
+            <p className="text-sm text-slate-700">แรงงานยังอยู่ที่ {name(dialog.worker?.projectId??projectId)} จนกว่าโครงการปลายทางจะกดรับใบงาน</p>
           </>}
           {(dialog.mode==="ARCHIVE"||dialog.mode==="TRANSFER")&&<Field label="เหตุผล"><textarea name="reason" className={field} required maxLength={400}/></Field>}
           {dialog.mode==="SKILL"&&<>
@@ -499,7 +558,11 @@ export default function Operations({ projects, managed, assessmentTools, codeOnl
         <form className="space-y-3" onSubmit={e=>{
           e.preventDefault();const form=required(e.currentTarget);
           void run(async()=>{await api("transfer-decide",json({transferId:decision.order.id,decision:decision.value,reason:form.reason}));
-            setNotice(decision.value==="ACCEPT"?"รับแรงงานเข้าโครงการแล้ว":"บันทึกผลใบงานแล้ว แรงงานยังอยู่ต้นทาง");setDecision(null);refresh();});
+            const {sourceProjectId:source,destinationProjectId:destination}=decision.order;
+            const kinds=(decision.order.members??[decision.order]).map(w=>w.kind);
+            refreshChanged([...transferActions(source,destination),...rosterActions(source,kinds),
+              ...(decision.value==="ACCEPT"?rosterActions(destination,kinds):[])]);
+            setNotice(decision.value==="ACCEPT"?"รับแรงงานเข้าโครงการแล้ว":"บันทึกผลใบงานแล้ว แรงงานยังอยู่ต้นทาง");setDecision(null);});
         }}>
           {decision.order.members?<><p className="font-semibold">{decision.value==="ACCEPT"?"รับ" : decision.value==="REJECT"?"ไม่รับ":"ยกเลิกโอน"}ทั้งกลุ่ม {decision.order.members.length} คน</p>
             <ul className="max-h-40 list-inside list-disc overflow-auto text-sm">{decision.order.members.map(m=><li key={`${m.kind}:${m.workerId}`} className="break-words">{m.workerCode} · {m.workerName}</li>)}</ul></>:<p>{decision.order.workerCode} · {decision.order.workerName}</p>}

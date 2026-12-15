@@ -5,6 +5,7 @@ import { ASSESSMENT_PROPOSALS, assessmentSlot } from "../assessment/queue-key";
 import type { Proposal } from "../assessment/contracts";
 import { assessmentCandidate, encodePortrait, writePhotoProposal } from "../assessment/photo-stage";
 import { SKILL_IDS } from "../skills";
+import { markWorkforceSlices } from "../workforce-read-versions";
 import { MAX_TRANSFER_GROUP_SIZE } from "./types";
 import type {
   AuditAction, AuditEvent, CreateTransferGroupRequest, ImportApplyRequest, ImportIssue, ImportPreview, ImportRequest,
@@ -17,6 +18,7 @@ const TRANSFERS = "workforceTransfers";
 // An older release may still run during a rollback. It cannot partially accept
 // groups because its single-worker transfer collection never contains them.
 const TRANSFER_GROUPS = "workforceTransferGroups";
+export const TRANSFER_BUCKETS = [TRANSFERS,TRANSFER_GROUPS] as const;
 const AUDIT = "workforceAudit";
 type Store = ReturnType<typeof opsStore>;
 type Tx = Parameters<Parameters<Store["run"]>[0]>[0];
@@ -107,7 +109,7 @@ function archive(w: Worker, reason: string, at: string): Worker {
   return next(w, { status: "ARCHIVED", archivedAt: at, archiveReason: reason }, at);
 }
 
-export async function listRoster(actor: OpsActor, scope: RosterScope, db = opsStore()): Promise<Worker[]> {
+export async function listRoster(actor: OpsActor, scope: RosterScope, db: Reader = opsStore()): Promise<Worker[]> {
   safeId(scope.projectId);
   assertProjectAccess(actor, scope.projectId);
   const rows = await db.list<Worker>(bucket(scope.kind), scope.includeArchived
@@ -135,6 +137,7 @@ export async function createWorker(
     const at = now(), w = newWorker(input.kind, input.projectId, row, at);
     if (await tx.get(name, w.id)) fail(409, "รหัสแรงงานนี้มีอยู่แล้วในประเภทเดียวกัน");
     tx.set(name, w.id, w);
+    markWorkforceSlices(tx,{projectId:w.projectId,panel:w.kind});
     event(tx, actor, w, "CREATE", at, { source: "FORM", ...(portrait ? { portraitPending:true } : {}) });
     if (portrait) writePhotoProposal(tx,{...assessmentCandidate(w,"PHOTO","ADMIN",""),portraitVersion:""},portrait);
     return w;
@@ -148,6 +151,7 @@ export async function editWorker(actor: OpsActor, input: WorkerRef & Omit<Worker
     await findProject(tx, old.projectId, true);
     const at = now(), w = next(old, patch, at);
     tx.set(bucket(w.kind), w.id, w);
+    markWorkforceSlices(tx,{projectId:w.projectId,panel:w.kind});
     event(tx, actor, w, "EDIT", at, { before: { name: old.name, position: old.position, contractor: old.contractor }, after: patch });
     return w;
   });
@@ -159,6 +163,7 @@ export async function archiveWorker(actor: OpsActor, input: WorkerRef & { reason
     assertCurrent(old, input.expectedRevision);
     const at = now(), w = archive(old, reason, at);
     tx.set(bucket(w.kind), w.id, w);
+    markWorkforceSlices(tx,{projectId:w.projectId,panel:w.kind});
     event(tx, actor, w, "ARCHIVE", at, { reason, source: "FORM" });
     return w;
   });
@@ -256,6 +261,7 @@ export async function applyImport(actor: OpsActor, req: ImportApplyRequest, db =
       tx.set(name, w.id, w);
       event(tx, actor, w, "ARCHIVE", at, { source: "IMPORT", reason, fingerprint: preview.fingerprint });
     }
+    if (preview.additions.length || archived.length) markWorkforceSlices(tx,{projectId:req.projectId,panel:req.kind});
     return { added: preview.additions.length, unchanged: preview.unchanged.length, archived: archived.length };
   });
 }
@@ -276,6 +282,8 @@ function transferMember(w: Worker): TransferMember {
 
 function writePendingTransfer(tx: Tx, actor: OpsActor, workers: Worker[], transfer: Transfer) {
   tx.set(transfer.members ? TRANSFER_GROUPS : TRANSFERS, transfer.id, transfer);
+  markWorkforceSlices(tx,{projectId:transfer.sourceProjectId,panel:"TRANSFERS"},
+    {projectId:transfer.destinationProjectId,panel:"TRANSFERS"},...workers.map(w=>({projectId:w.projectId,panel:w.kind})));
   for (const w of workers) {
     const pending = next(w, { pendingTransferId: transfer.id }, transfer.createdAt);
     tx.set(bucket(w.kind), w.id, pending);
@@ -343,7 +351,7 @@ export async function createTransferGroup(actor: OpsActor, req: CreateTransferGr
   });
 }
 
-export async function listTransfers(actor: OpsActor, scope: { projectId?: string } = {}, db = opsStore()) {
+export async function listTransfers(actor: OpsActor, scope: { projectId?: string } = {}, db: Reader = opsStore()) {
   if (scope.projectId !== undefined) assertProjectAccess(actor, safeId(scope.projectId));
   const projects = scope.projectId !== undefined ? [scope.projectId] : [...new Set(actor.projectIds)];
   const collections = [TRANSFERS, TRANSFER_GROUPS];
@@ -382,6 +390,9 @@ export async function decideTransfer(actor: OpsActor, req: { transferId: string;
     const status = accepted ? "ACCEPTED" : req.decision === "REJECT" ? "REJECTED" : "CANCELLED";
     const t: Transfer = { ...old, status, decidedAt: at, decidedBy: actor.id, ...(decisionReason ? { decisionReason } : {}) };
     tx.set(group ? TRANSFER_GROUPS : TRANSFERS, id, t);
+    markWorkforceSlices(tx,{projectId:old.sourceProjectId,panel:"TRANSFERS"},{projectId:old.destinationProjectId,panel:"TRANSFERS"},
+      ...workers.flatMap(w=>[{projectId:w.projectId,panel:w.kind},
+        ...(accepted?[{projectId:old.destinationProjectId,panel:w.kind}]:[])]));
     const details = { transferId: id, sourceProjectId: old.sourceProjectId, destinationProjectId: old.destinationProjectId, reason: decisionReason,
       ...(old.members ? { groupSize: old.members.length } : {}) };
     for (const w of workers) {
@@ -406,6 +417,7 @@ export async function saveAssessment(actor: OpsActor, req: WorkerRef & { skills:
     const at = now(), skills = { ...old.skills, ...Object.fromEntries(entries) } as Skills;
     const w = next(old, { skills, assessedAt: at, assessedBy: actor.id }, at);
     tx.set(bucket(w.kind), w.id, w);
+    markWorkforceSlices(tx,{projectId:w.projectId,panel:w.kind});
     event(tx, actor, w, "ASSESS", at, { before: old.skills, after: skills, note });
     return w;
   });

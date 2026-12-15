@@ -1,3 +1,4 @@
+import { workforceServerCache } from "@/lib/workforce-server-cache";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { listWorkers } from "@/lib/data";
@@ -11,9 +12,10 @@ import {
 } from "@/lib/workforce-xlsx";
 import {
   applyImport, archiveWorker, createTransfer, createTransferGroup, createWorker, decideTransfer,
-  editWorker, getHistory, listRoster, listTransfers, previewImport, saveAssessment,
+  editWorker, getHistory, listTransfers, previewImport, saveAssessment,
 } from "@/lib/workforce/service";
 import { MAX_TRANSFER_GROUP_SIZE } from "@/lib/workforce/types";
+import { readAllProjects } from "@/lib/workforce/all-projects";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -115,14 +117,24 @@ export async function GET(req: Request, ctx: Ctx) {
     const actor = await actorOrFail();
     const { action } = await ctx.params;
     const q = new URL(req.url).searchParams;
-    if (action === "roster") return out(await listRoster(actor, {
+    if (q.get("scope")==="all"&&(action==="roster"||action==="transfers")) {
+      if (actor.role!=="ORG_ADMIN") throw new OpsError(403,"เฉพาะผู้ดูแลส่วนกลางเท่านั้นที่ดูทุกโครงการได้");
+      if (q.has("projectId")) throw new OpsError(400,"เลือกทุกโครงการหรือเลือกโครงการเดียว");
+      return out(await readAllProjects(actor,action==="transfers"?{panel:"TRANSFERS"}:
+        {panel:kind(q.get("kind")),archived:q.get("archive")==="yes"},q.get("cursor")));
+    }
+    const fresh = q.get("fresh") === "yes";
+    if (action === "roster") return out(await workforceServerCache.roster(actor, {
       projectId: text(q.get("projectId"), 80), kind: kind(q.get("kind")),
       includeArchived: q.get("archive") === "yes",
-    }));
+    },undefined,fresh));
     if (action === "history") return out(await getHistory(actor, {
       kind: kind(q.get("kind")), workerId: text(q.get("workerId"), 120),
     }));
-    if (action === "transfers") return out(await listTransfers(actor, { projectId: optText(q.get("projectId"), 80) }));
+    if (action === "transfers") {
+      const projectId=optText(q.get("projectId"),80);
+      return out(await (projectId ? workforceServerCache.transfers(actor,projectId,undefined,fresh) : listTransfers(actor)));
+    }
     if (action === "template") {
       const type = kind(q.get("kind"));
       const bytes = makeRosterTemplate(type);

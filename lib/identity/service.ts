@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
-import { opsStore } from "../ops-db";
+import { type OpsTransaction, opsStore } from "../ops-db";
 import { ACTIVITY_MAX_AGE_MS, ACTIVITY_WRITE_MS, SESSION_IDLE_MS, type IdleState } from "./idle-config";
 
 const USERS = "identityUsers";
@@ -13,7 +13,7 @@ export const SESSION_SECONDS = 12 * 60 * 60;
 const LOGIN_ERROR = "อีเมลหรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่พร้อมใช้งาน";
 export type AccountStatus = "PENDING" | "ACTIVE" | "DISABLED";
 export type AccountSummary = OpsActor & { status: AccountStatus; requestedProjectId: string };
-type Account = AccountSummary & { passwordHash: string; authVersion: number };
+export type Account = AccountSummary & { passwordHash: string; authVersion: number };
 type LoginSession = {
   userId: string;
   authVersion: number;
@@ -164,15 +164,27 @@ export async function login(input:{email:string;password:string}, store: AuthSto
     if (!current || current.status !== "ACTIVE" || current.authVersion !== original.authVersion) {
       throw new OpsError(401, LOGIN_ERROR);
     }
-    const now = Date.now();
-    const session: LoginSession = {
-      userId:id, authVersion:current.authVersion, expiresAt:now + SESSION_SECONDS * 1000,
-      activityId, lastActivityAt:now, lastActivityWriteAt:now,
-    };
-    tx.set(SESSIONS, digest(token), session);
+    writeLoginSession(tx, current, token, activityId);
     tx.set(THROTTLE, digest(`login:${email}`), { startedAt:Date.now(), count:0 });
   });
   return token;
+}
+export function writeLoginSession(tx: OpsTransaction, account: Account, token: string, activityId: string, now=Date.now()) {
+  const session: LoginSession = {
+    userId:account.id, authVersion:account.authVersion, expiresAt:now + SESSION_SECONDS * 1000,
+    activityId, lastActivityAt:now, lastActivityWriteAt:now,
+  };
+  tx.set(SESSIONS, digest(token), session);
+}
+export async function readIdentityAccount(reader: Pick<AuthStore,"get">, userId: string) {
+  return reader.get<Account>(USERS, userId);
+}
+export async function readActiveSessionAccount(reader: Pick<AuthStore,"get">, token: string, now=Date.now()) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const session = await reader.get<LoginSession>(SESSIONS, digest(token));
+  if (!session || !sessionIdleState(session, now)) return null;
+  const account = await readIdentityAccount(reader, session.userId);
+  return sessionAccountIsActive(account, session) ? account : null;
 }
 function sessionIdleState(s: LoginSession | null, now: number): IdleState | null {
   if (!s || !Number.isSafeInteger(s.expiresAt) || !Number.isSafeInteger(s.lastActivityAt) ||

@@ -92,7 +92,7 @@ with sync_playwright() as playwright:
     page.reload()
     expect(page.get_by_text("ทดสอบ CACHE-A",exact=True)).to_be_visible()
     assert len(events)==5,events
-    print("PASS workforce browser request count: 4 distinct scopes = 4 GETs after 8 scope views; reload fetches again",flush=True)
+    print("PASS workforce browser request count: 4 distinct scopes = 4 GETs after 8 scope views; reload revalidates via API",flush=True)
     tab("ใบงานรับโอน").click()
     expect(page.get_by_text("ยังไม่มีใบงาน",exact=True).first).to_be_visible()
     assert len(events)==6,events
@@ -108,8 +108,8 @@ with sync_playwright() as playwright:
     assert len(events)==7 and events[-1][0]=="roster",events
     tab("ใบงานรับโอน").click()
     expect(page.get_by_text("ยังไม่มีใบงาน",exact=True).first).to_be_visible()
-    assert len(events)==8 and events[-1][0]=="transfers",events
-    print("PASS successful UI write reloads selected roster and invalidates cached transfer scope",flush=True)
+    assert len(events)==7 and events[-1][0]=="roster",events
+    print("PASS adding a roster item reloads only the affected roster; cached transfer scope remains",flush=True)
     # Separate logged-in users: A has cached its active roster; B receives a
     # transfer using its own authorized session. Explicit refresh sees it now.
     if "--with-refresh" in sys.argv:

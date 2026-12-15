@@ -52,6 +52,10 @@ async function main() {
   inFlight.resolve(["old"]);
   await rejected;
   assert.deepEqual(c.peek(transfer), ["new"]);
+  await c.read(siteB,async () => ["untouched"]);
+  c.invalidate([transfer]);
+  assert.equal(c.peek(transfer),undefined);
+  assert.deepEqual(c.peek(siteB),["untouched"]);
 
   await assert.rejects(c.read(a, async () => { throw new Error("offline"); }), /offline/);
   assert.equal(c.peek(a), undefined);
