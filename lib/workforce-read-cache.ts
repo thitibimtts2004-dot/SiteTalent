@@ -1,5 +1,5 @@
 // Private snapshots belong to one mounted operations page. No browser storage,
-// server-wide cache, automatic polling or background Firestore requests.
+// automatic polling or background Firestore requests in this client cache.
 export const WORKFORCE_CACHE_TTL_MS = 60_000;
 
 export type WorkforceReadScope =
@@ -58,6 +58,22 @@ export function createWorkforceReadCache<T>(
       });
       pending.set(key, { task, ctl });
       return task;
+    },
+    invalidate(keys: Iterable<string>) {
+      for (const key of keys) {
+        results.delete(key);
+        pending.get(key)?.ctl.abort();
+        pending.delete(key);
+      }
+    },
+    invalidateWhere(matches: (key: string) => boolean) {
+      for (const key of new Set([...results.keys(), ...pending.keys()])) {
+        if (matches(key)) {
+          results.delete(key);
+          pending.get(key)?.ctl.abort();
+          pending.delete(key);
+        }
+      }
     },
     clear() {
       results.clear();

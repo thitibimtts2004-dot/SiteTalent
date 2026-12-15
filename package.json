@@ -16,6 +16,8 @@
     "test:rollup": "tsx lib/rollup.test.ts"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "14.2.0",
+    "@simplewebauthn/server": "14.2.0",
     "exceljs": "^4.4.0",
     "firebase": "^11.2.0",
     "firebase-admin": "^13.0.2",

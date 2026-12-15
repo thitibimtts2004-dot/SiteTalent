@@ -2,13 +2,14 @@ import { redirect } from "next/navigation";
 import { getDataStatus, listWorkers } from "@/lib/data";
 import { LEVEL_KEYS, slimWorker, type DashboardFilters } from "@/lib/dashboard";
 import { currentSession } from "@/lib/identity/session";
-import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
 import type { OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import { SKILL_IDS } from "@/lib/skills";
+import { mapOverviewSites, summarizeProjects } from "@/lib/project-overview";
+import ProjectOverview from "@/components/ProjectOverview";
 import Dashboard from "@/components/Dashboard";
 import DataStatusBar from "@/components/DataStatusBar";
-import Nav from "@/components/Nav";
+import WorkspaceShell from "@/components/WorkspaceShell";
 
 export const dynamic = "force-dynamic";
 
@@ -38,53 +39,38 @@ export default async function Home({ searchParams }: { searchParams: Search }) {
   const { actor, idle } = session;
 
   // Null means org-wide access; an empty set means no access to legacy rows.
-  let allowedSites: Set<string> | null = null;
-  if (actor.role !== "ORG_ADMIN") {
-    const projects = await opsStore().list<OpsProject>("projects", { active: true });
-    const nameUse = new Map<string, number>();
-    for (const project of projects) {
-      const name = project.legacySiteName;
-      if (name?.trim()) nameUse.set(name, (nameUse.get(name) ?? 0) + 1);
-    }
-    allowedSites = new Set(
-      projects.flatMap((project) => {
-        const name = project.legacySiteName;
-        return name && nameUse.get(name) === 1 && actor.projectIds.includes(project.id)
-          ? [name]
-          : [];
-      }),
-    );
-  }
+  const projects = await opsStore().list<OpsProject>("projects", { active: true });
+  const mapped = mapOverviewSites(projects);
+  const allowedSites = actor.role === "ORG_ADMIN" ? null
+    : new Set([...mapped].flatMap(([id, alias]) => actor.projectIds.includes(id) ? [alias] : []));
 
   const initialFilters = filtersFrom(await searchParams);
   if (allowedSites && initialFilters.site && !allowedSites.has(initialFilters.site)) {
     delete initialFilters.site;
   }
   const canReadLegacy = !allowedSites || allowedSites.size > 0;
-  // The legacy snapshot is stored by round. Never hand its unscoped data to
-  // client components; site authorization is enforced before snapshot access
-  // or dashboard export. No mapping means we never request the snapshot.
-  const { workers, status, failed } = await (async () => {
-    if (!canReadLegacy) return { workers: [], status: null, failed: false };
+  // All authenticated accounts get server-calculated summary DTOs only. Keep
+  // row data out of HTML/RSC beyond the details/export access scope below.
+  const { workers, summaries, status, failed } = await (async () => {
+    if (!canReadLegacy && !mapped.size) return { workers: [], summaries: summarizeProjects(projects, mapped, []), status: null, failed: false };
     try {
       const rows = await listWorkers();
       return {
         workers: (allowedSites ? rows.filter((row) => allowedSites.has(row.site)) : rows).map(slimWorker),
+        summaries: summarizeProjects(projects, mapped, rows),
         status: await getDataStatus().catch(() => null),
         failed: false,
       };
     } catch {
-      return { workers: [], status: null, failed: true };
+      return { workers: [], summaries: summarizeProjects(projects, mapped, null), status: null, failed: true };
     }
   })();
 
   return (
-    <div className="lg:flex">
-      <SessionIdleGuard initial={idle} />
-      <Nav orgAdmin={actor.role === "ORG_ADMIN"} footer={status && <DataStatusBar status={status} variant="sidebar" />} />
-      <div className="min-w-0 flex-1">
+    <WorkspaceShell actor={actor} idle={idle} footer={status && <DataStatusBar status={status} variant="sidebar" />}>
         {status && <DataStatusBar status={status} />}
-        <main className="w-full p-4 sm:p-6 md:p-8 2xl:px-10">
+        <div className="w-full p-4 sm:p-6 md:p-8 2xl:px-10">
+          <ProjectOverview projects={summaries} />
           {(!canReadLegacy || failed) && (
             <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
               {failed
@@ -92,9 +78,10 @@ export default async function Home({ searchParams }: { searchParams: Search }) {
                 : "ยังไม่ได้เชื่อมโครงการที่คุณดูแลกับไซต์ในรายงานเดิม ติดต่อผู้ดูแลระบบเพื่อกำหนดไซต์"}
             </p>
           )}
-          <Dashboard workers={workers} initialFilters={initialFilters} />
-        </main>
-      </div>
-    </div>
+          <div id="project-detail" className="scroll-mt-20 lg:scroll-mt-3">
+            <Dashboard workers={workers} initialFilters={initialFilters} />
+          </div>
+        </div>
+    </WorkspaceShell>
   );
 }

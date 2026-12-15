@@ -1,5 +1,6 @@
 /** Storage boundary for operational records. No backfills or writes on startup. */
 import { getAdminDb } from "./firebaseAdmin";
+import { FieldPath } from "firebase-admin/firestore";
 import { OpsError } from "./ops-contract";
 
 type Eq = Record<string, string | boolean>;
@@ -12,6 +13,8 @@ export interface OpsTransaction extends OpsReader {
   set<T extends object>(bucket: string, id: string, value: T): void;
 }
 export interface OpsStore extends OpsReader {
+  /** Explicitly bounded, ascending document-ID window; cursor does not incur offset reads. */
+  listWindow<T>(bucket: string, eq: Eq, limit: number, after?: string): Promise<{id:string;value:T}[]>;
   run<T>(fn: (tx: OpsTransaction) => Promise<T>): Promise<T>;
 }
 type Buckets = Map<string, Map<string, object>>;
@@ -21,6 +24,11 @@ function valid(bucket: string, id?: string) {
       (id !== undefined && (!id || id.length > 500 || id.includes("/") || id === "." || id === ".."))) {
     throw new OpsError(400, "รหัสรายการไม่ถูกต้อง");
   }
+}
+
+function validWindow(bucket: string, limit: number, after?: string) {
+  valid(bucket,after);
+  if (!Number.isSafeInteger(limit) || limit<1 || limit>101) throw new OpsError(400,"ขนาดหน้ารายการไม่ถูกต้อง");
 }
 
 function memoryReader(snapshot: Buckets): OpsReader {
@@ -46,6 +54,13 @@ export function createMemoryOpsStore(): OpsStore {
   return {
     get: (b, id) => memoryReader(records).get(b, id),
     list: (b, eq, limit) => memoryReader(records).list(b, eq, limit),
+    async listWindow<T>(b:string,eq:Eq,limit:number,after?:string) {
+      validWindow(b,limit,after);
+      return structuredClone([...records.get(b)?.entries()??[]]
+        .filter(([id,v])=>(after===undefined||id>after)&&Object.entries(eq).every(([k,expected])=>(v as Record<string,unknown>)[k]===expected))
+        .sort(([a],[b])=>a<b?-1:a>b?1:0).slice(0,limit)
+        .map(([id,value])=>({id,value:value as T})));
+    },
     async run<T>(fn: (tx: OpsTransaction) => Promise<T>) {
       const prev = tail;
       let release!: () => void;
@@ -114,6 +129,12 @@ export function opsStore(): OpsStore {
     },
     async list<T>(b: string, eq?: Eq, limit?: number) {
       return (await query(b, eq, limit).get()).docs.map((d) => d.data() as T);
+    },
+    async listWindow<T>(b:string,eq:Eq,limit:number,after?:string) {
+      validWindow(b,limit,after);
+      let q=query(b,eq).orderBy(FieldPath.documentId());
+      if(after!==undefined)q=q.startAfter(after);
+      return (await q.limit(limit).get()).docs.map(d=>({id:d.id,value:d.data() as T}));
     },
     run<T>(fn: (tx: OpsTransaction) => Promise<T>) {
       return db.runTransaction((tx) => fn({

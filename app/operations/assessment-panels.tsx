@@ -6,7 +6,7 @@ import { assessmentRequest } from "@/lib/assessment/client";
 import { MAX_WORKER_PHOTOS, PROPOSAL_PAGE_SIZE, type PortraitGallery, type Proposal, type ProposalType, type ScorePatch } from "@/lib/assessment/contracts";
 import { skillLabel } from "@/lib/skills";
 import { skillStatusLabel } from "@/lib/skillStatus";
-import type { Worker } from "@/lib/workforce/types";
+import type { Worker, WorkerKind } from "@/lib/workforce/types";
 
 const button="inline-flex min-h-11 items-center justify-center rounded-xl px-3 py-2 text-sm font-semibold transition focus-visible:ring-2 focus-visible:ring-violet-700 focus-visible:ring-offset-2 disabled:opacity-50";
 const primary=button+" bg-violet-700 text-white hover:bg-violet-800";
@@ -124,7 +124,7 @@ export function WorkerAssessmentTools({worker:w,codeOnly}:{worker:Worker;codeOnl
   </div>;
 }
 
-function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:()=>void}){
+function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APPROVE"|"REJECT")=>void}){
   const [show,setShow]=useState(false);
   const [showOfficial,setShowOfficial]=useState(false);
   const [gallery,setGallery]=useState<PortraitGallery|null>(null);
@@ -161,7 +161,7 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:()=>void}){
   async function decide(decision:"APPROVE"|"REJECT") {
     setBusy(true);setError("");
     try{await assessmentRequest("decide",{id:p.id,requestId:p.requestId,decision,note,
-      ...(decision==="APPROVE"?(p.type==="SKILLS"?{skills:scores}:{keepPhotoIds:keep,...(cover?{coverPhotoId:cover}:{})}):{})});onDecided();}
+      ...(decision==="APPROVE"?(p.type==="SKILLS"?{skills:scores}:{keepPhotoIds:keep,...(cover?{coverPhotoId:cover}:{})}):{})});onDecided(decision);}
     catch(e){setError(report(e));}
     finally{setBusy(false);}
   }
@@ -240,7 +240,7 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:()=>void}){
   </article>;
 }
 
-export function AssessmentQueue({projectId,onChanged}:{projectId:string;onChanged:()=>void}){
+export function AssessmentQueue({projectId,onChanged}:{projectId:string;onChanged:(kind:WorkerKind)=>void}){
   const [type,setType]=useState<ProposalType>("SKILLS");
   const [items,setItems]=useState<Proposal[]|null>(null);
   const [error,setError]=useState("");
@@ -271,8 +271,9 @@ export function AssessmentQueue({projectId,onChanged}:{projectId:string;onChange
     {error?<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm">{error}</p>:
       items===null?<p role="status" className="rounded-xl bg-slate-50 p-3 text-sm">กำลังโหลดคิว…</p>:
       items.length===0?<p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-sm text-slate-700">ยังไม่มีข้อเสนอรอตรวจในคิวนี้</p>:
-        items.map(p=><ReviewCard key={p.requestId} entry={p} onDecided={()=>{
-          setNotice("บันทึกผลตรวจแล้ว");setItems(v=>v?.filter(row=>row.requestId!==p.requestId)??null);onChanged();
+        items.map(p=><ReviewCard key={p.requestId} entry={p} onDecided={decision=>{
+          setNotice("บันทึกผลตรวจแล้ว");setItems(v=>v?.filter(row=>row.requestId!==p.requestId)??null);
+          if(decision==="APPROVE")onChanged(p.kind);
         }}/>)}
     {items&&capped&&<p className="text-xs text-slate-600">แสดงครั้งละไม่เกิน {PROPOSAL_PAGE_SIZE} รายการ หลังตรวจแล้วกดรีเฟรชเพื่อเปิดรายการถัดไป</p>}
   </div>;

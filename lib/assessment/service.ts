@@ -3,6 +3,7 @@ import { OpsError, assertProjectAccess, canAccessProject, type OpsActor, type Op
 import { opsStore, type OpsReader, type OpsTransaction } from "../ops-db";
 import { SKILL_IDS } from "../skills";
 import { normalizeWorkerCode, recordWorkerEvent, workforceBucket } from "../workforce/service";
+import { markWorkforceSlices } from "../workforce-read-versions";
 import type { Worker, WorkerKind, WorkerRef } from "../workforce/types";
 import { ASSESSMENT_PROPOSALS as PROPOSALS } from "./queue-key";
 import { STAGED_PHOTOS, assessmentCandidate as candidate, encodePortrait, writePhotoProposal, workerCompanyName, type StagedPhotoBatch, stagedPhotos } from "./photo-stage";
@@ -224,6 +225,7 @@ export async function decideProposal(actor: OpsActor, input: {
         if (ids.some(id=>(w.skills[id]??null) !== p.beforeSkills![id])) throw stale();
         const updated = {...w,skills:{...w.skills,...values},revision:w.revision+1,updatedAt:at,assessedAt:at,assessedBy:actor.id};
         tx.set(workforceBucket(w.kind),w.id,updated);
+        markWorkforceSlices(tx,{projectId:w.projectId,panel:w.kind});
         recordWorkerEvent(tx,actor,updated,"ASSESS",at,{before:w.skills,after:updated.skills,note,source:"PROPOSAL",requestId:p.requestId});
         result.appliedSkills = values;
       } else {
@@ -232,6 +234,7 @@ export async function decideProposal(actor: OpsActor, input: {
         const retained = await approveGallery(tx,w,p.requestId,batch,input.keepPhotoIds,input.coverPhotoId);
         const updated = {...w,hasPortrait:true,portraitVersion:p.requestId,revision:w.revision+1,updatedAt:at};
         tx.set(workforceBucket(w.kind),w.id,updated);
+        markWorkforceSlices(tx,{projectId:w.projectId,panel:w.kind});
         recordWorkerEvent(tx,actor,updated,"PHOTO_APPROVE",at,{note,source:p.source,requestId:p.requestId,photosKept:retained.ids.length,newPhotos:retained.keptNew,removedPhotos:retained.removed});
       }
     } else if (w && sameAssignment) {

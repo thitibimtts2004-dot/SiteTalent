@@ -1,8 +1,8 @@
 import { redirect } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
-import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
+import WorkspaceShell from "@/components/WorkspaceShell";
 import { adminOverview, type AccountStatus } from "@/lib/identity/service";
-import { AccountNav,buttonClass,Feedback,Field,formClass,IdentityShell,inputClass,type Params } from "@/lib/identity/ui";
+import { buttonClass,Feedback,Field,formClass,IdentityShell,inputClass,type Params } from "@/lib/identity/ui";
 import type { OpsProject } from "@/lib/ops-contract";
 
 export const dynamic="force-dynamic";
@@ -25,9 +25,7 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   if (user.role!=="ORG_ADMIN") redirect("/operations");
   const [status,{accounts,projects}]=await Promise.all([searchParams,adminOverview(user)]);
   const active=projects.filter((p)=>p.active);
-  return <IdentityShell title="จัดการบัญชีและโครงการ" subtitle="อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้" wide>
-    <SessionIdleGuard initial={idle} />
-    <AccountNav admin/>
+  return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle="อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้" wide>
     <Feedback error={status.error} notice={status.notice}/>
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <section className="space-y-3" aria-labelledby="users-heading">
@@ -52,5 +50,5 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
         {projects.map((p)=><details key={p.id} className="rounded-xl border border-slate-200 bg-white"><summary className="cursor-pointer break-words px-4 py-3 text-sm font-semibold">{p.name} ({p.id}) · {p.active?"เปิดใช้งาน":"ปิดใช้งาน"}</summary><ProjectForm project={p}/></details>)}
       </section>
     </div>
-  </IdentityShell>;
+  </IdentityShell></WorkspaceShell>;
 }

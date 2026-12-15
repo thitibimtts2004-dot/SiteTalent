@@ -1,3 +1,6 @@
+import { cookies } from "next/headers";
+import PasskeyControls from "@/lib/identity/PasskeyControls";
+import { REMEMBERED_BROWSER_COOKIE } from "@/lib/identity/passkey-config";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { assessmentEnabled } from "@/lib/assessment/availability";
@@ -14,6 +17,7 @@ const formInput = "w-full min-w-0 rounded-xl border border-slate-300 bg-white px
 
 export default async function LoginPage({ searchParams }: { searchParams: Params }) {
   if (await currentActor()) redirect("/operations");
+  const remembered = (await cookies()).has(REMEMBERED_BROWSER_COOKIE);
   const status = await searchParams;
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">
@@ -34,6 +38,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
             <p className="mt-2 text-sm leading-relaxed text-slate-600">ใช้อีเมลที่ลงทะเบียนไว้เพื่อเข้าโครงการของคุณ</p>
           </div>
           <Feedback error={status.error} notice={status.notice} />
+          <PasskeyControls mode="login" remembered={remembered} />
           <form action="/api/identity/login" method="post" className="space-y-4">
             <div>
               <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">อีเมล</label>
