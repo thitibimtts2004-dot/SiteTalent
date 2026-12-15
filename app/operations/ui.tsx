@@ -57,7 +57,7 @@ function required(form: HTMLFormElement) { return Object.fromEntries(new FormDat
 function Field({ label, children }: { label:string; children:ReactNode }) {
   return <label className="block text-sm font-medium text-slate-800">{label}{children}</label>;
 }
-export default function Operations({ projects, managed, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyName?:string }) {
+export default function Operations({ projects, managed, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyName?:string }) {
   const [projectId,setProjectId]=useState(managed[0]?.id ?? "");
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
@@ -92,6 +92,7 @@ export default function Operations({ projects, managed, allowAllProjects=false, 
   const [groupLoadError,setGroupLoadError]=useState("");
   const [groupRevision,setGroupRevision]=useState(0);
   const category:WorkerKind=tab==="TRANSFERS"?"COMPANY":tab;
+  const nativeCompanyIntake = category==="COMPANY" ? companyIntakeUrl : undefined;
   const project=managed.find(p=>p.id===projectId);
   const allProjects=allowAllProjects&&projectId===ALL_PROJECTS;
   const name=(id:string)=>projects.find(p=>p.id===id)?.name ?? id;
@@ -386,10 +387,13 @@ export default function Operations({ projects, managed, allowAllProjects=false, 
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
-            <AddWorkersMenu disabled={allProjects} onSingle={()=>open("ADD")} onExcel={()=>openImport("WORKBOOK")}
-              onLegacy={category==="CONTRACTOR"&&project?.hasLegacy?()=>openImport("LEGACY"):undefined}/>
+            {nativeCompanyIntake
+              ? <a className={primary} href={nativeCompanyIntake} target="_blank" rel="noopener noreferrer">เพิ่มรายชื่อ / เทมเพลตใน LMS (เปิดแท็บใหม่)</a>
+              : <AddWorkersMenu disabled={allProjects} onSingle={()=>open("ADD")} onExcel={()=>openImport("WORKBOOK")}
+                onLegacy={category==="CONTRACTOR"&&project?.hasLegacy?()=>openImport("LEGACY"):undefined}/>}
             <button type="button" className={secondary} disabled={busy||allProjects||projects.every(p=>p.id===projectId)} onClick={()=>{setError("");setGroupLoadError("");setGroupRoster(null);setGroupOpen(true);}}>โอนย้ายแบบกลุ่ม</button>
           </div>
+          {nativeCompanyIntake&&<p className="mt-3 text-sm text-slate-600">ในหน้า จัดการแรงงานรายวัน (DC) ของ LMS ให้เลือก สร้างแรงงานรายวันใหม่, ดาวน์โหลดเทมเพลต หรือ นำเข้าจากไฟล์ รายการที่เพิ่มใน LMS อาจยังไม่แสดงในทะเบียนหน้านี้</p>}
           <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="min-w-0 flex-1"><Field label="ค้นหาในทะเบียน"><input className={field} value={search} onChange={e=>setSearch(e.target.value)} placeholder="ชื่อ รหัส ตำแหน่ง หรือผู้รับเหมา"/></Field></div>
             <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={archived} onChange={e=>{setArchived(e.target.checked);setPageTrail([""]);}}/> รวมรายชื่อเก็บถาวร</label>

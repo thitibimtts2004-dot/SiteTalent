@@ -1,3 +1,4 @@
+import { assertLocalRosterIntake, companyLmsHandoff } from "@/lib/workforce/company-native-lms";
 import { workforceServerCache } from "@/lib/workforce-server-cache";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -33,6 +34,7 @@ function failure(e: unknown) {
 async function actorOrFail() {
   const actor = await currentActor();
   if (!actor) throw new OpsError(401, "กรุณาเข้าสู่ระบบก่อน");
+  if (actor.role==="ASSESSOR") throw new OpsError(403,"บัญชีนี้มีสิทธิ์เสนอประเมินเท่านั้น");
   return actor;
 }
 function kind(v: unknown): WorkbookKind {
@@ -145,6 +147,8 @@ export async function GET(req: Request, ctx: Ctx) {
     }
     if (action === "template") {
       const type = kind(q.get("kind"));
+      const nativeLms = companyLmsHandoff(type);
+      if (nativeLms) return new Response(null, { status: 303, headers: { ...noStore, Location: nativeLms, "Referrer-Policy": "no-referrer" } });
       const bytes = makeRosterTemplate(type);
       return new Response(new Uint8Array(bytes), { headers: {
         ...noStore,
@@ -167,6 +171,7 @@ export async function POST(req: Request, ctx: Ctx) {
       const projectId = text(f.get("projectId"), 80);
       assertProjectAccess(actor, projectId);
       const k = kind(f.get("kind"));
+      assertLocalRosterIntake(k);
       const file = f.get("file");
       if (!(file instanceof File) || !/\.xlsx$/i.test(file.name) || file.size < 1 || file.size > MAX_ROSTER_WORKBOOK_BYTES) {
         throw new OpsError(400, "กรุณาเลือกไฟล์ .xlsx ขนาดไม่เกิน 1 MB");

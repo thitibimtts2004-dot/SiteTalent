@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { lmsMode,localIdentityEnabled } from "@/lib/identity/lms-mode";
+import { LMS_SESSION_SECONDS,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms } from "@/lib/identity/lms-session";
 import { loginDestination } from "@/lib/identity/login-navigation";
 import { OpsError } from "@/lib/ops-contract";
 import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
@@ -14,7 +16,7 @@ export const runtime = "nodejs";
 const redirects: Record<string, string> = {
   login:"/login", register:"/register", logout:"/account", password:"/account",
   "owner-setup":"/setup-owner",
-  "project-save":"/accounts", "user-save":"/accounts", activity:"/login",
+  "project-save":"/accounts", "lms-invite":"/accounts", "user-save":"/accounts", activity:"/login",
 };
 
 const passkeyActions = new Set(["passkey-enroll-start","passkey-enroll-finish","passkey-login-start","passkey-login-finish","passkey-forget"]);
@@ -40,6 +42,10 @@ async function smallForm(request: NextRequest, limit=8192) {
 export async function POST(request:NextRequest,{params}:{params:Promise<{action:string}>}) {
   const {action}=await params;
   const isPasskey=passkeyActions.has(action);
+  const lms=lmsMode(), local=localIdentityEnabled();
+  if (!lms && !local) return new NextResponse(null,{status:503,headers:{"Cache-Control":"no-store"}});
+  if ((!local && (isPasskey || ["owner-setup","password","user-save"].includes(action))) ||
+      (!lms && action==="lms-invite")) return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
   if (!isPasskey && !Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
   const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
   let expectedOrigin: string;
@@ -99,7 +105,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       const token=request.cookies.get(SESSION_COOKIE)?.value;
       const age=get("ageMs");
       if (!/^\d{1,5}$/.test(age)) return NextResponse.json({ error:"ข้อมูลกิจกรรมไม่ถูกต้อง" },{status:400,headers});
-      const idle=token ? await recordSessionActivity(token,Number(age)) : null;
+      const idle=token ? await (lms?recordLmsActivity(token,Number(age)):recordSessionActivity(token,Number(age))) : null;
       return idle ? NextResponse.json(idle,{headers})
         : NextResponse.json({ error:"เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" },{status:401,headers});
     }
@@ -110,6 +116,14 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     }
     if (action==="login") {
       loginTarget=loginDestination(get("next"));
+      if (lms) {
+        await takeAttempt(`lms:login:${get("username").trim().toLowerCase().slice(0,254)}`,12);
+        const {token,actor}=await signInLms(get("username"),get("password"));
+        const response=redirect(actor.role==="ASSESSOR"?"/assess":loginTarget);
+        response.cookies.set(SESSION_COOKIE,token,{...cookieAttrs,maxAge:LMS_SESSION_SECONDS});
+        response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
+        return response;
+      }
       const token=await login({email:get("email"),password:get("password")});
       const response=redirect(loginTarget);
       const prior=request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value;
@@ -126,14 +140,19 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     if (action==="register") {
       if (get("password")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านทั้งสองช่องไม่ตรงกัน");
       const email=normalizeEmail(get("email"));
+      if (lms) {
+        await takeAttempt(`lms:register:${email}`,6);
+        await registerInLms({username:get("username"),email,password:get("password"),name:get("displayName"),code:get("code").trim()});
+        return redirect("/login","notice","บัญชี LMS พร้อมใช้งานแล้ว กรุณาเข้าสู่ระบบ");
+      }
       await takeAttempt(`register:${email}`,6);
       await register({email,displayName:get("displayName"),password:get("password"),projectId:get("projectId")});
       return redirect("/login","notice","ส่งคำขอแล้ว กรุณารอผู้ดูแลระบบอนุมัติก่อนเข้าใช้");
     }
     if (action==="logout") {
       const token=request.cookies.get(SESSION_COOKIE)?.value;
-      if (token) await revokeToken(token);
-      await forgetPasskeyBrowser(request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value);
+      if (token) await (lms?revokeLmsSession(token):revokeToken(token));
+      if (local) await forgetPasskeyBrowser(request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value);
       const response=redirect("/login","notice","ออกจากระบบแล้ว");
       response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
       response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
@@ -150,6 +169,16 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       return response;
     }
     if (user.role!=="ORG_ADMIN") return new NextResponse(null,{status:403});
+    if (action==="lms-invite") {
+      const {code,expiresAt}=await makeLmsInvitation(request.cookies.get(SESSION_COOKIE)?.value??"",{
+        mode:get("mode"),email:get("email"),uid:get("uid").trim(),employeeId:get("employeeId"),
+        department:get("department"),roleId:get("roleId"),emailVerifiedOutOfBand:get("verified")==="yes",
+        projectLocationIds:get("projectLocationIds").split(",").map(id=>id.trim()).filter(Boolean),
+      });
+      return new NextResponse(`<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>รหัสเชิญเข้า LMS</title><main><h1>รหัสเชิญเข้า LMS</h1><p>ส่งรหัสนี้ให้เจ้าของอีเมลที่ตรวจสอบแล้วในช่องทางส่วนตัวเท่านั้น</p><p><code>${code}</code></p><p>หมดอายุ ${new Intl.DateTimeFormat("th-TH",{dateStyle:"short",timeStyle:"short",timeZone:"Asia/Bangkok"}).format(expiresAt)} น. เวลาไทย</p><a href="/accounts">กลับไปจัดการโครงการ</a></main></html>`,{
+        headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","X-Robots-Tag":"noindex","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
+      });
+    }
     if (action==="project-save") {
       await saveProject(user,{id:get("id"),name:get("name"),active:get("active")==="yes",legacySiteName:get("legacySiteName")});
       return redirect("/accounts","notice","บันทึกโครงการแล้ว");

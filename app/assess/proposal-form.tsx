@@ -38,7 +38,7 @@ function WorkerAvatar({worker}:{worker?:WorkerPhotoPreview|null}) {
   </div>;
 }
 
-export default function ProposalForm({codeOnly,managed,projects}:{codeOnly:boolean;managed:boolean;projects:{id:string;name:string}[]}) {
+export default function ProposalForm({codeOnly,managed,assessorOnly,projects}:{codeOnly:boolean;managed:boolean;assessorOnly?:boolean;projects:{id:string;name:string}[]}) {
   const [credential,setCredential]=useState<AssessCredential>(blank);
   const [proposer,setProposer]=useState("");
   const [subjectKind,setSubjectKind]=useState<AssessCredential["kind"]|"">("");
@@ -120,15 +120,15 @@ export default function ProposalForm({codeOnly,managed,projects}:{codeOnly:boole
           <p className="mt-4 max-w-xs text-sm leading-relaxed text-violet-100">{codeOnly?"กรอกรหัสพนักงานผู้เสนอและรหัสแรงงานที่ถูกประเมิน เลือกส่งคะแนน รูป หรือส่งทั้งสองอย่างได้เลย":"ไม่ต้องมีบัญชี ยืนยันแรงงานก่อน แล้วเลือกส่งเฉพาะคะแนน เฉพาะรูป หรือส่งทั้งสองพร้อมกัน"}</p>
         </div><div className="hidden lg:block"><SiteTalentMark gridId="site-assess-grid"/></div></>}
         <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3">
-        <Link href={managed?"/operations":"/login?next=%2Fassess"} prefetch={false}
+        <Link href={managed?(assessorOnly?"/account":"/operations"):"/login?next=%2Fassess"} prefetch={false}
           className="relative z-10 inline-flex min-h-11 items-center self-start rounded-lg px-1 text-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-violet-700 lg:text-violet-100">
-          {managed?"กลับไปจัดการแรงงาน":"สำหรับผู้ดูแล: เข้าสู่ระบบ"}
+          {managed?(assessorOnly?"บัญชีของฉัน":"กลับไปจัดการแรงงาน"):"สำหรับผู้ดูแล: เข้าสู่ระบบ"}
         </Link>
         <RoleGuideLink audience="assessor" className="text-violet-800 focus-visible:outline-violet-700 lg:text-violet-100 lg:focus-visible:outline-violet-200" />
         </div>
       </aside>
       <section aria-labelledby="assess-title" className={"min-w-0 px-5 py-5 sm:px-8 "+(inputStage?"flex flex-col justify-center lg:px-14 lg:py-9":"sm:py-7")}>
-        <p className="text-xs font-semibold text-violet-800">{managed?"เข้าสู่ระบบแล้ว · ผู้ดูแลโครงการ":"ไม่ต้องเข้าสู่ระบบ"}</p>
+        <p className="text-xs font-semibold text-violet-800">{managed?(assessorOnly?"เข้าสู่ระบบแล้ว · ผู้เสนอประเมิน":"เข้าสู่ระบบแล้ว · ผู้ดูแลโครงการ"):"ไม่ต้องเข้าสู่ระบบ"}</p>
         <h1 id="assess-title" className="mb-4 mt-1 text-[24px] font-bold leading-tight text-slate-950 sm:text-[30px]">เสนอประเมินทักษะแรงงาน</h1>
         <FlowSteps index={result?3:pickedWorker?2:1} codeOnly={codeOnly}/>
         {error&&<p role="alert" className="mb-3 rounded-xl bg-rose-50 p-3 text-sm text-rose-950">{error}</p>}

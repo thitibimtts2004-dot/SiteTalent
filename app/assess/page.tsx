@@ -23,5 +23,5 @@ export default async function AssessPage() {
   const projects=session ? (await opsStore().list<OpsProject>("projects",{active:true}))
     .filter(p=>canAccessProject(session.actor,p.id)).map(({id,name})=>({id,name}))
     .sort((a,b)=>a.name.localeCompare(b.name,"th")) : [];
-  return <>{session && <SessionIdleGuard initial={session.idle}/>}<ProposalForm codeOnly={codeOnly} managed={!!session} projects={projects} /></>;
+  return <>{session && <SessionIdleGuard initial={session.idle}/>}<ProposalForm codeOnly={codeOnly} managed={!!session} assessorOnly={session?.actor.role==="ASSESSOR"} projects={projects} /></>;
 }

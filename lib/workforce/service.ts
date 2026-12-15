@@ -1,3 +1,4 @@
+import { assertLocalRosterIntake } from "./company-native-lms";
 import { createHash, randomUUID } from "node:crypto";
 import { OpsError, assertProjectAccess, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore } from "../ops-db";
@@ -128,6 +129,7 @@ export async function createWorker(
   db = opsStore(),
   sanitizedPortrait?: Buffer,
 ) {
+  assertLocalRosterIntake(input.kind);
   const row = cleanInput(input.kind, input);
   const name = bucket(input.kind);
   assertProjectAccess(actor, safeId(input.projectId));
@@ -254,9 +256,11 @@ async function reconcile(reader: Reader, actor: OpsActor, req: ImportRequest): P
 }
 
 export async function previewImport(actor: OpsActor, req: ImportRequest, db = opsStore()) {
+  assertLocalRosterIntake(req.kind);
   return reconcile(db, actor, req);
 }
 export async function applyImport(actor: OpsActor, req: ImportApplyRequest, db = opsStore()) {
+  assertLocalRosterIntake(req.kind);
   const requested = req.archiveIds ?? [];
   if (!Array.isArray(requested) || requested.length > MAX_IMPORT_ROWS) fail(400, "จำนวนรายการเก็บประวัติมากเกินกำหนด");
   const ids = new Set(requested.map(safeId));

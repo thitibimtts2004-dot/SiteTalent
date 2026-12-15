@@ -1,0 +1,38 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { OpsError, type OpsActor } from "../ops-contract";
+import { createMemoryOpsStore } from "../ops-db";
+import { companyLmsHandoff, COMPANY_LMS_ROSTER_URL } from "./company-native-lms";
+import { createWorker, listRoster, previewImport, applyImport } from "./service";
+import type { ImportRequest } from "./types";
+
+test("opt-in Company intake sends users to the exact native LMS, denies local seeds, leaves Contractor untouched", async (t) => {
+  const prior=process.env.SITETALENT_COMPANY_NATIVE_LMS;
+  t.after(()=>{ if (prior===undefined) delete process.env.SITETALENT_COMPANY_NATIVE_LMS; else process.env.SITETALENT_COMPANY_NATIVE_LMS=prior; });
+  delete process.env.SITETALENT_COMPANY_NATIVE_LMS;
+  const db=createMemoryOpsStore();
+  await db.run(async tx=>{tx.set("projects","P",{id:"P",name:"Project",active:true});});
+  const actor:OpsActor={id:"owner",email:"test@example.invalid",displayName:"Test",role:"ORG_ADMIN",projectIds:[]};
+  const base={projectId:"P",code:"EMP-001",name:"Synthetic",position:"ช่าง"};
+  const company:ImportRequest={projectId:"P",kind:"COMPANY",rows:[base]};
+  assert.equal(companyLmsHandoff("COMPANY"),undefined);
+  const stale=await previewImport(actor,company,db);
+  await createWorker(actor,{...base,code:"EMP-OLD",kind:"COMPANY"},db);
+  process.env.SITETALENT_COMPANY_NATIVE_LMS="true";
+  assert.equal(companyLmsHandoff("COMPANY"),COMPANY_LMS_ROSTER_URL);
+  assert.equal(COMPANY_LMS_ROSTER_URL,"https://labor-management-system-33b06.web.app/dc-management/");
+  assert.equal(companyLmsHandoff("CONTRACTOR"),undefined);
+  const denied=(e:unknown)=>e instanceof OpsError&&e.status===409;
+  await assert.rejects(createWorker(actor,{...base,kind:"COMPANY"},db),denied);
+  await assert.rejects(createWorker(actor,{...base,kind:"COMPANY"},db,Buffer.from("not a real photo")),denied);
+  await assert.rejects(previewImport(actor,company,db),denied);
+  await assert.rejects(previewImport(actor,{...company,source:"LEGACY"},db),denied);
+  await assert.rejects(applyImport(actor,{...company,fingerprint:stale.fingerprint},db),denied);
+  assert.deepEqual((await listRoster(actor,{projectId:"P",kind:"COMPANY"},db)).map(w=>w.code),["EMP-OLD"]);
+  const contractor:ImportRequest={projectId:"P",kind:"CONTRACTOR",rows:[{...base,contractor:"ทีมทดสอบ"}]};
+  const plan=await previewImport(actor,contractor,db);
+  assert.equal(plan.canApply,true);
+  assert.equal((await applyImport(actor,{...contractor,fingerprint:plan.fingerprint},db)).added,1);
+  await createWorker(actor,{...base,code:"EMP-002",kind:"CONTRACTOR",contractor:"ทีมทดสอบ"},db);
+  assert.equal((await listRoster(actor,contractor,db)).length,2);
+});

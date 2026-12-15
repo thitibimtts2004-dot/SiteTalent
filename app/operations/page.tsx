@@ -5,6 +5,7 @@ import WorkspaceShell from "@/components/WorkspaceShell";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
+import { companyLmsHandoff } from "@/lib/workforce/company-native-lms";
 import { workerCompanyName } from "@/lib/assessment/photo-stage";
 import Operations from "./ui";
 
@@ -14,6 +15,7 @@ export default async function OperationsPage() {
   const session = await currentSession();
   if (!session) redirect("/login");
   const { actor, idle } = session;
+  if (actor.role==="ASSESSOR") redirect("/assess");
   const active = (await opsStore().list<OpsProject>("projects", { active: true }))
     .sort((a,b) => a.name.localeCompare(b.name,"th"));
   // Other project names and IDs are needed solely to select a transfer destination.
@@ -32,7 +34,7 @@ export default async function OperationsPage() {
         {assessmentEnabled()&&<Link href="/assess" prefetch={false}
           className="inline-flex min-h-11 items-center rounded-xl border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700">เสนอประเมินทักษะแรงงาน</Link>}
       </header>
-      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
+      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
     </div>
     </WorkspaceShell>
   );

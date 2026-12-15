@@ -1,3 +1,5 @@
+import { localIdentityEnabled,lmsMode } from "@/lib/identity/lms-mode";
+import { readLmsOptions } from "@/lib/identity/lms-session";
 import { cookies } from "next/headers";
 import PasskeyControls from "@/lib/identity/PasskeyControls";
 import { REMEMBERED_BROWSER_COOKIE } from "@/lib/identity/passkey-config";
@@ -19,8 +21,11 @@ const formInput = "w-full min-w-0 rounded-xl border border-slate-300 bg-white px
 export default async function LoginPage({ searchParams }: { searchParams: Params }) {
   const status = await searchParams;
   const destination = loginDestination(status.next);
-  if (await currentActor()) redirect(destination);
-  const remembered = (await cookies()).has(REMEMBERED_BROWSER_COOKIE);
+  const actor=await currentActor();
+  if (actor) redirect(actor.role==="ASSESSOR"?"/assess":destination);
+  const lms=lmsMode(), local=localIdentityEnabled();
+  const opts=lms?await readLmsOptions():null;
+  const remembered = local&&(await cookies()).has(REMEMBERED_BROWSER_COOKIE);
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">
       {status[IDLE_REASON.param] === IDLE_REASON.value && <IdleTimeoutDialog />}
@@ -37,26 +42,26 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
         <section aria-labelledby="login-title" className="flex min-w-0 flex-col justify-center px-5 pb-7 pt-7 sm:px-10 sm:py-11 lg:px-14 xl:px-16">
           <div className="mb-6">
             <h1 id="login-title" className="text-[28px] font-bold leading-tight text-slate-950 sm:text-[34px]">เข้าสู่ระบบ</h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">ใช้อีเมลที่ลงทะเบียนไว้เพื่อเข้าโครงการของคุณ</p>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">{lms?"ใช้บัญชีเดียวกับ LMS เพื่อเข้า SiteTalent":local?"ใช้อีเมลที่ลงทะเบียนไว้เพื่อเข้าโครงการของคุณ":"ยังไม่เปิดให้เข้าสู่ระบบ ติดต่อผู้ดูแล"}</p>
           </div>
           <Feedback error={status.error} notice={status.notice} />
-          <PasskeyControls mode="login" remembered={remembered} destination={destination} />
+          {local&&<PasskeyControls mode="login" remembered={remembered} destination={destination} />}
           <form action="/api/identity/login" method="post" className="space-y-4">
             <input type="hidden" name="next" value={destination} />
             <div>
-              <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">อีเมล</label>
-              <input id="login-email" className={formInput} name="email" type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} required />
+              <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">{lms?(opts?.emailEnabled?"Username หรือ Email":"Username ของ LMS"):"อีเมล"}</label>
+              <input id="login-email" className={formInput} name={lms?"username":"email"} type={lms?"text":"email"} inputMode={lms?"text":"email"} autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} required />
             </div>
             <div>
               <label htmlFor="login-password" className="mb-1.5 block text-sm font-semibold text-slate-800">รหัสผ่าน</label>
               <input id="login-password" className={formInput} name="password" type="password" autoComplete="current-password" maxLength={256} required />
             </div>
-            <button className="min-h-12 w-full rounded-xl bg-violet-700 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700" type="submit">เข้าสู่ระบบ</button>
+            <button className="min-h-12 w-full rounded-xl bg-violet-700 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700" type="submit" disabled={!lms&&!local}>เข้าสู่ระบบ</button>
           </form>
-          <div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
+          {(local||opts?.registration)&&<div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
             <span>ยังไม่มีบัญชี?</span>
-            <Link className="rounded-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-700" href="/register" prefetch={false}>ลงทะเบียน</Link>
-          </div>
+            <Link className="rounded-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-700" href="/register" prefetch={false}>{lms?"ลงทะเบียนด้วยรหัสเชิญ LMS":"ลงทะเบียน"}</Link>
+          </div>}
           <RoleGuideLink audience="admin" className="mt-1 self-start text-violet-800 focus-visible:outline-violet-700" />
           {assessmentEnabled()&&<Link href="/assess" prefetch={false} className="mt-3 inline-flex min-h-11 items-center self-start rounded-sm text-sm font-semibold text-violet-800 underline underline-offset-4">
             เสนอประเมินทักษะแรงงาน (ไม่ต้องเข้าสู่ระบบ)
