@@ -6,6 +6,7 @@ import { LMS_PROJECT, lmsPrincipal } from "./lms-principal";
 import { lmsMode,lmsProjectCatalogEnabled } from "./lms-mode";
 import { LMS_PROJECT_ACTIVE,parseLmsProjects,projectDisplays,type LinkedLmsProject } from "./lms-project-catalog";
 
+import { LMS_WORKSPACE_PREFIX,isWorkspaceToken,readWorkspaceAccess } from "./lms-workspace";
 import { readLmsPilot } from "./lms-pilot";
 
 const SESSION_BUCKET = "lmsIdentitySessions";
@@ -17,14 +18,15 @@ const tokenShape = /^[A-Za-z0-9._-]{24,8192}$/;
 const hash = (v:string) => createHash("sha256").update(v).digest("hex");
 
 type Link = { lmsId:string; siteTalentId:string };
-type Session = { uid:string; idToken:string; expiresAt:number; activityId:string; lastActivityAt:number; lastWriteAt:number };
+type Session = { uid:string; idToken:string; expiresAt:number; activityId:string; lastActivityAt:number; lastWriteAt:number; workspaceBinding?:string };
 type Scope = { uid:string; aud:string; iss:string; exp:number; name:string; username:string; roleId:string; projectLocationIds:string[] };
 type Store = ReturnType<typeof opsStore>;
 const userError = () => new OpsError(401,"ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่มีสิทธิ์ใน SiteTalent");
 const unavailable = () => new OpsError(503,"ยังเชื่อมระบบ LMS ไม่ได้ กรุณาติดต่อผู้ดูแล");
 
-function endpoint(pilot=false) {
-  if (!lmsMode() && !(pilot&&readLmsPilot())) throw unavailable();
+type Access = "global" | "pilot" | "workspace";
+function endpoint(access:Access="global") {
+  if (!(access==="global"?lmsMode():access==="pilot"?readLmsPilot():readWorkspaceAccess())) throw unavailable();
   const local = isOpsMemoryMode();
   const origin = process.env.SITETALENT_LMS_ORIGIN || PRODUCTION;
   if ((!local && origin !== PRODUCTION) || (local && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{1,4}$/.test(origin))) throw unavailable();
@@ -62,9 +64,9 @@ const post = (body:Record<string,unknown>, bearer?:string): RequestInit => ({
   method:"POST", headers:{"Content-Type":"application/json", ...(bearer?{Authorization:`Bearer ${bearer}`}:{})},
   body:JSON.stringify(body),
 });
-async function scope(idToken:string,pilot=false): Promise<Scope> {
+async function scope(idToken:string,access:Access="global"): Promise<Scope> {
   if (!tokenShape.test(idToken)) throw userError();
-  const raw = (await json(endpoint(pilot)+"/api/auth/sitetalent/scope",{ headers:{Authorization:`Bearer ${idToken}`} })).data;
+  const raw = (await json(endpoint(access)+"/api/auth/sitetalent/scope",{ headers:{Authorization:`Bearer ${idToken}`} })).data;
   if (!raw || !boundedId.test(raw.uid??"") || raw.aud!==LMS_PROJECT ||
       raw.iss!==`https://securetoken.google.com/${LMS_PROJECT}` || !Number.isSafeInteger(raw.exp) ||
       raw.exp*1000<=Date.now() || typeof raw.username!=="string" || typeof raw.name!=="string") throw userError();
@@ -108,11 +110,11 @@ function idle(s:Session|null, now:number): IdleState | null {
   const idleExpiresAt=Math.min(s.expiresAt,s.lastActivityAt+SESSION_IDLE_MS);
   return idleExpiresAt>now?{activityId:s.activityId,idleExpiresAt,nextWriteAt:s.lastWriteAt+ACTIVITY_WRITE_MS,checkedAt:now}:null;
 }
-async function authenticateLms(username:string,password:string,pilot=false) {
+async function authenticateLms(username:string,password:string,access:Access="global") {
   username=username.trim();
   if (!username || username.length>254 || !password || Buffer.byteLength(password)>1024) throw userError();
   const destination=tokenEndpoint();
-  const returned=(await json(endpoint(pilot)+"/api/auth/login",post({username,password}))).data;
+  const returned=(await json(endpoint(access)+"/api/auth/login",post({username,password}))).data;
   if (!returned || typeof returned.token!=="string" || !tokenShape.test(returned.token) ||
       typeof returned.user?.id!=="string") throw userError();
   const exchanged = await json(destination,post({token:returned.token,returnSecureToken:true}));
@@ -123,13 +125,43 @@ async function authenticateLms(username:string,password:string,pilot=false) {
 export async function proveLmsPilot(username:string,password:string) {
   const pilot=readLmsPilot();
   if (!pilot || username.trim().toLowerCase()!==pilot.username) throw userError();
-  const {idToken,uid}=await authenticateLms(pilot.username,password,true);
+  const {idToken,uid}=await authenticateLms(pilot.username,password,"pilot");
   if (uid!==pilot.uid) throw userError();
-  const profile=await scope(idToken,true);
+  const profile=await scope(idToken,"pilot");
   if (profile.uid!==pilot.uid || profile.roleId!=="MD" ||
       profile.username.trim().toLowerCase()!==pilot.username) throw userError();
   // No cookie, SiteTalent session, or local credentials are issued.
 }
+
+async function workspaceActor(idToken:string,store:Store,access:NonNullable<ReturnType<typeof readWorkspaceAccess>>) {
+  const info=await scope(idToken,"workspace");
+  if (info.uid!==access.uid || info.roleId!=="MD" || info.username.trim().toLowerCase()!==access.username) throw userError();
+  const [project,result]=await Promise.all([
+    store.get<OpsProject>("projects",access.siteTalentId),
+    json(endpoint("workspace")+"/api/auth/sitetalent/projects/query",post({ids:[access.lmsId]},idToken)),
+  ]);
+  const links=parseLmsProjects(result.data?.projects,[access]);
+  if (!project?.active || project.id!==access.siteTalentId || links?.length!==1 || links[0].status!==LMS_PROJECT_ACTIVE ||
+      readWorkspaceAccess()?.binding!==access.binding) throw userError();
+  const actor:OpsActor={id:`lms_${info.uid}`,displayName:info.name||info.username,email:"",
+    role:"SITE_ADMIN",projectIds:[project.id],projectScope:"LMS_MAPPED",lmsWorkspacePilot:true};
+  return {actor,info,projectDisplays:projectDisplays(links)};
+}
+export async function signInLmsWorkspace(username:string,password:string,store=opsStore()) {
+  const access=readWorkspaceAccess();
+  if (!access || username.trim().toLowerCase()!==access.username) throw userError();
+  const {idToken,uid}=await authenticateLms(access.username,password,"workspace");
+  if (uid!==access.uid) throw userError();
+  const {actor,info}=await workspaceActor(idToken,store,access);
+  const opaqueToken=randomBytes(32).toString("base64url"),now=Date.now();
+  const expiresAt=Math.min(access.expires,info.exp*1000,now+LMS_SESSION_SECONDS*1000);
+  if (expiresAt<=now) throw userError();
+  await store.run(async tx=>{tx.set<Session>(SESSION_BUCKET,hash(opaqueToken),{
+    uid,idToken,expiresAt,workspaceBinding:hash(access.binding),activityId:randomBytes(16).toString("hex"),lastActivityAt:now,lastWriteAt:now,
+  });});
+  return {token:LMS_WORKSPACE_PREFIX+opaqueToken,actor};
+}
+const sessionKey=(token:string)=>isWorkspaceToken(token)?token.slice(LMS_WORKSPACE_PREFIX.length):token;
 
 export async function signInLms(username:string,password:string,store=opsStore()) {
   const {idToken,uid}=await authenticateLms(username,password);
@@ -142,16 +174,26 @@ export async function signInLms(username:string,password:string,store=opsStore()
   return {token, actor};
 }
 async function load(token:string, store:Store, now:number) {
-  if (!opaque.test(token)) return null;
-  const s=await store.get<Session>(SESSION_BUCKET,hash(token));
+  const key=sessionKey(token);
+  if (!opaque.test(key)) return null;
+  const s=await store.get<Session>(SESSION_BUCKET,hash(key));
   const state=idle(s,now);
   return s&&state?{s,state}:null;
 }
 export async function getLmsSession(token:string,store=opsStore()) {
-  if (!lmsMode()) return null;
+  const workspace=isWorkspaceToken(token);
+  const access=workspace?readWorkspaceAccess():null;
+  if (workspace?!access:!lmsMode()) return null;
   try {
     const valid=await load(token,store,Date.now());
     if (!valid) return null;
+    if (access) {
+      if (valid.s.uid!==access.uid || valid.s.workspaceBinding!==hash(access.binding)) return null;
+      const {actor,projectDisplays}=await workspaceActor(valid.s.idToken,store,access);
+      const checked=idle(valid.s,Date.now());
+      return checked?{actor,idle:checked,canIssueLmsInvites:false,projectDisplays}:null;
+    }
+    if (valid.s.workspaceBinding) return null;
     const {actor,info,catalog}=await actorFor(valid.s.idToken,store,valid.s.uid);
     const checked=idle(valid.s,Date.now());
     return checked?{actor,idle:checked,canIssueLmsInvites:info.roleId==="GOD",projectDisplays:catalog&&projectDisplays(catalog),lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined}:null;
@@ -164,18 +206,18 @@ export async function recordLmsActivity(token:string,ageMs:number,store=opsStore
   const now=Date.now();
   if (now<valid.idle.nextWriteAt) return valid.idle;
   return store.run(async tx=>{
-    const current=await tx.get<Session>(SESSION_BUCKET,hash(token));
+    const current=await tx.get<Session>(SESSION_BUCKET,hash(sessionKey(token)));
     const state=idle(current,Date.now());
     if (!current||!state||state.activityId!==valid.idle.activityId) return null;
     const activity=now-ageMs;
     if (now<state.nextWriteAt||activity<=current.lastActivityAt) return state;
     const next={...current,lastActivityAt:activity,lastWriteAt:now};
-    tx.set(SESSION_BUCKET,hash(token),next);
+    tx.set(SESSION_BUCKET,hash(sessionKey(token)),next);
     return idle(next,Date.now());
   });
 }
 export async function revokeLmsSession(token:string,store=opsStore()) {
-  if (opaque.test(token)) await store.run(async tx=>{tx.delete(SESSION_BUCKET,hash(token));});
+  if (opaque.test(sessionKey(token))) await store.run(async tx=>{tx.delete(SESSION_BUCKET,hash(sessionKey(token)));});
 }
 
 export async function readLmsOptions() {

@@ -1,4 +1,5 @@
 import { localIdentityEnabled,lmsMode } from "@/lib/identity/lms-mode";
+import { isWorkspaceToken,readWorkspaceAccess } from "@/lib/identity/lms-workspace";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import { cookies } from "next/headers";
 import PasskeyControls from "@/lib/identity/PasskeyControls";
@@ -7,7 +8,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { assessmentEnabled } from "@/lib/assessment/availability";
 import { loginDestination } from "@/lib/identity/login-navigation";
-import { currentActor } from "@/lib/identity/session";
+import { currentActor,SESSION_COOKIE } from "@/lib/identity/session";
 import { SiteTalentBrand, SiteTalentMark } from "@/components/SiteTalentBrand";
 import RoleGuideLink from "@/components/RoleGuideLink";
 import IdleTimeoutDialog from "@/components/IdleTimeoutDialog";
@@ -26,8 +27,14 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
   if (actor) redirect(actor.role==="ASSESSOR"?"/assess":destination);
   const lms=lmsMode(), local=localIdentityEnabled();
   const opts=lms?await readLmsOptions():null;
-  const identifier = loginIdentifierField(lms, opts?.emailEnabled === true);
-  const remembered = local&&(await cookies()).has(REMEMBERED_BROWSER_COOKIE);
+  const workspace=!!readWorkspaceAccess();
+  const jar=await cookies();
+  const requestedWorkspace=!lms&&(status.provider==="lms" || (status.provider===undefined &&
+    status[IDLE_REASON.param]===IDLE_REASON.value && isWorkspaceToken(jar.get(SESSION_COOKIE)?.value??"")));
+  const workspaceLogin=workspace&&requestedWorkspace;
+  const identifier = loginIdentifierField(lms||requestedWorkspace, opts?.emailEnabled === true);
+  const switchQuery=destination==="/assess"?"&next=%2Fassess":"";
+  const remembered = local&&jar.has(REMEMBERED_BROWSER_COOKIE);
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">
       {status[IDLE_REASON.param] === IDLE_REASON.value && <IdleTimeoutDialog />}
@@ -44,11 +51,14 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
         <section aria-labelledby="login-title" className="flex min-w-0 flex-col justify-center px-5 pb-7 pt-7 sm:px-10 sm:py-11 lg:px-14 xl:px-16">
           <div className="mb-6">
             <h1 id="login-title" className="text-[28px] font-bold leading-tight text-slate-950 sm:text-[34px]">เข้าสู่ระบบ</h1>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">{lms?"ใช้บัญชีเดียวกับ LMS เพื่อเข้า SiteTalent":local?"ใช้อีเมลที่ลงทะเบียนไว้เพื่อเข้าโครงการของคุณ":"ยังไม่เปิดให้เข้าสู่ระบบ ติดต่อผู้ดูแล"}</p>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">{(lms||workspaceLogin)?"ใช้บัญชี LMS เพื่อเข้า SiteTalent":requestedWorkspace?"ยังไม่เปิดให้ใช้บัญชี LMS ที่หน้านี้":local?"หน้านี้ใช้บัญชี SiteTalent เดิม ไม่ใช่รหัส LMS":"ยังไม่เปิดให้เข้าสู่ระบบ ติดต่อผู้ดูแล"}</p>
           </div>
           <Feedback error={status.error} notice={status.notice} />
-          {local&&<PasskeyControls mode="login" remembered={remembered} destination={destination} />}
-          <form action="/api/identity/login" method="post" className="space-y-4">
+          {workspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href={requestedWorkspace?(destination==="/assess"?"/login?next=%2Fassess":"/login"):`/login?provider=lms${switchQuery}`}>{requestedWorkspace?"ใช้บัญชี SiteTalent เดิม":"ใช้บัญชี LMS (จำกัดสิทธิ์)"}</Link>}
+          {!workspace&&requestedWorkspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href="/login">กลับไปใช้บัญชี SiteTalent เดิม</Link>}
+          {local&&!requestedWorkspace&&<PasskeyControls mode="login" remembered={remembered} destination={destination} />}
+          {(!requestedWorkspace||workspaceLogin)&&<form action="/api/identity/login" method="post" className="space-y-4">
+            {workspaceLogin&&<input type="hidden" name="provider" value="lms" />}
             <input type="hidden" name="next" value={destination} />
             <div>
               <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">{identifier.label}</label>
@@ -59,8 +69,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
               <input id="login-password" className={formInput} name="password" type="password" autoComplete="current-password" maxLength={256} required />
             </div>
             <button className="min-h-12 w-full rounded-xl bg-violet-700 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700" type="submit" disabled={!lms&&!local}>เข้าสู่ระบบ</button>
-          </form>
-          {(local||opts?.registration)&&<div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
+          </form>}
+          {((local&&!requestedWorkspace)||opts?.registration)&&<div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
             <span>ยังไม่มีบัญชี?</span>
             <Link className="rounded-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-700" href="/register" prefetch={false}>{lms?"ลงทะเบียนด้วยรหัสเชิญ LMS":"ลงทะเบียน"}</Link>
           </div>}

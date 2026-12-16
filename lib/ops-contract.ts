@@ -7,6 +7,7 @@ export type OpsActor = {
   projectIds: string[];
   /** LMS actors, including central admins, may use only mapped active projects. */
   projectScope?: "LMS_MAPPED";
+  lmsWorkspacePilot?: true;
 };
 
 export type OpsProject = {
