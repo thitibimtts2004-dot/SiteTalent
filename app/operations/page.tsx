@@ -20,7 +20,7 @@ export default async function OperationsPage() {
   const active = overlayProjectLabels(await opsStore().list<OpsProject>("projects", { active: true }),session.projectDisplays)
     .filter(p=>p.active).sort((a,b) => a.name.localeCompare(b.name,"th"));
   // Other project names and IDs are needed solely to select a transfer destination.
-  const options = active.map(({ id, name }) => ({ id, name }));
+  const options = active.filter(p=>actor.role!=="ORG_ADMIN" || actor.projectScope!=="LMS_MAPPED" || canAccessProject(actor,p.id)).map(({ id, name }) => ({ id, name }));
   const managed = active.filter((p) => canAccessProject(actor,p.id)&&(!session.projectDisplays||actor.projectIds.includes(p.id))).map(({ id, name, legacySiteName }) => ({
     id, name, hasLegacy: Boolean(legacySiteName),
   }));

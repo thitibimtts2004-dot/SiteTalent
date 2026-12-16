@@ -5,6 +5,8 @@ export type OpsActor = {
   displayName: string;
   role: "ORG_ADMIN" | "SITE_ADMIN" | "ASSESSOR";
   projectIds: string[];
+  /** LMS actors, including central admins, may use only mapped active projects. */
+  projectScope?: "LMS_MAPPED";
 };
 
 export type OpsProject = {
@@ -21,8 +23,12 @@ export class OpsError extends Error {
   }
 }
 
+export function hasUnrestrictedProjectAccess(actor: OpsActor): boolean {
+  return actor.role === "ORG_ADMIN" && actor.projectScope !== "LMS_MAPPED";
+}
+
 export function canAccessProject(actor: OpsActor, projectId: string): boolean {
-  return actor.role === "ORG_ADMIN" || actor.projectIds.includes(projectId);
+  return hasUnrestrictedProjectAccess(actor) || actor.projectIds.includes(projectId);
 }
 
 export function assertProjectAccess(actor: OpsActor, projectId: string): void {

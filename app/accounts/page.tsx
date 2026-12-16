@@ -5,7 +5,7 @@ import { currentSession } from "@/lib/identity/session";
 import WorkspaceShell from "@/components/WorkspaceShell";
 import { adminOverview, type AccountStatus } from "@/lib/identity/service";
 import { buttonClass,Feedback,Field,formClass,IdentityShell,inputClass,type Params } from "@/lib/identity/ui";
-import type { OpsProject } from "@/lib/ops-contract";
+import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { lmsProjectEditorUrl,overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
 import LmsProjectPopup from "./LmsProjectPopup";
 
@@ -28,7 +28,7 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   const { actor:user, idle }=session;
   if (user.role!=="ORG_ADMIN") redirect("/operations");
   const [status,{accounts,projects:localProjects}]=await Promise.all([searchParams,adminOverview(user)]);
-  const projects=overlayProjectLabels(localProjects,session.projectDisplays);
+  const projects=overlayProjectLabels(localProjects,session.projectDisplays).filter(p=>user.projectScope!=="LMS_MAPPED" || canAccessProject(user,p.id));
   const linked=new Map((session.lmsCatalog??[]).map(p=>[p.siteTalentId,p]));
   const lms=lmsMode();
   const registration=lms&&session.canIssueLmsInvites&&(await readLmsOptions()).registration;

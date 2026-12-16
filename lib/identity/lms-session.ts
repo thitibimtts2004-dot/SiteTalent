@@ -99,7 +99,7 @@ async function actorFor(idToken:string, store:Store, expectedUid?:string) {
   const orgAdmin=principal.role==="GOD"||principal.role==="MD";
   if (!orgAdmin && !projectIds.length) throw userError();
   const actor: OpsActor = { id:`lms_${principal.uid}`, email:"", displayName:info.name||info.username||"บัญชี LMS",
-    role:orgAdmin?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds };
+    role:orgAdmin?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds, projectScope:"LMS_MAPPED" };
   return {actor, info, catalog};
 }
 function idle(s:Session|null, now:number): IdleState | null {

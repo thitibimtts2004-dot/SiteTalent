@@ -1,6 +1,6 @@
 import { assertLocalRosterIntake } from "./company-native-lms";
 import { createHash, randomUUID } from "node:crypto";
-import { OpsError, assertProjectAccess, type OpsActor, type OpsProject } from "../ops-contract";
+import { OpsError, assertProjectAccess, canAccessProject, hasUnrestrictedProjectAccess, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore } from "../ops-db";
 import { ASSESSMENT_PROPOSALS, assessmentSlot } from "../assessment/queue-key";
 import type { Proposal } from "../assessment/contracts";
@@ -66,7 +66,7 @@ function cleanFields(kind: WorkerKind, raw: Omit<WorkerInput, "code">) {
 function cleanInput(kind: WorkerKind, raw: WorkerInput) {
   return { ...cleanFields(kind, raw), code: normalizeWorkerCode(raw.code) };
 }
-function canAccess(actor: OpsActor, id: string) { return actor.role === "ORG_ADMIN" || actor.projectIds.includes(id); }
+const canAccess = canAccessProject;
 function assertCurrent(w: Worker, expected?: number) {
   if (expected !== undefined && (!Number.isSafeInteger(expected) || expected !== w.revision)) fail(409, "ข้อมูลเปลี่ยนแล้ว กรุณาโหลดรายการใหม่");
   if (w.status !== "ACTIVE") fail(409, "แรงงานรายนี้ถูกเก็บเข้าคลังประวัติแล้ว");
@@ -324,6 +324,7 @@ function writePendingTransfer(tx: Tx, actor: OpsActor, workers: Worker[], transf
 
 export async function createTransfer(actor: OpsActor, req: WorkerRef & { destinationProjectId: string; reason: string }, db = opsStore()) {
   const destination = safeId(req.destinationProjectId);
+  if (actor.role === "ORG_ADMIN" && actor.projectScope === "LMS_MAPPED") assertProjectAccess(actor, destination);
   const reason = text(req.reason, "เหตุผลการโอนย้าย", 300);
   return db.run(async (tx) => {
     const w = await readWorker(tx, actor, req);
@@ -347,6 +348,7 @@ export async function createTransfer(actor: OpsActor, req: WorkerRef & { destina
 export async function createTransferGroup(actor: OpsActor, req: CreateTransferGroupRequest, db = opsStore()) {
   const source = safeId(req.sourceProjectId), destination = safeId(req.destinationProjectId);
   assertProjectAccess(actor, source);
+  if (actor.role === "ORG_ADMIN" && actor.projectScope === "LMS_MAPPED") assertProjectAccess(actor, destination);
   if (source === destination) fail(400, "เลือกโครงการปลายทางต่างจากต้นทาง");
   const reason = text(req.reason, "เหตุผลการโอนย้าย", 300);
   if (!Array.isArray(req.workers) || req.workers.length < 2 || req.workers.length > MAX_TRANSFER_GROUP_SIZE) {
@@ -384,7 +386,7 @@ export async function listTransfers(actor: OpsActor, scope: { projectId?: string
   if (scope.projectId !== undefined) assertProjectAccess(actor, safeId(scope.projectId));
   const projects = scope.projectId !== undefined ? [scope.projectId] : [...new Set(actor.projectIds)];
   const collections = [TRANSFERS, TRANSFER_GROUPS];
-  const list = actor.role === "ORG_ADMIN" && scope.projectId === undefined
+  const list = hasUnrestrictedProjectAccess(actor) && scope.projectId === undefined
     ? (await Promise.all(collections.map((bucket) => db.list<Transfer>(bucket)))).flat()
     : (await Promise.all(collections.flatMap((bucket) => projects.flatMap((id) => [
       db.list<Transfer>(bucket, { sourceProjectId: id }),

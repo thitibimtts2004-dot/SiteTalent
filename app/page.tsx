@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { getDataStatus, listWorkers } from "@/lib/data";
 import { LEVEL_KEYS, slimWorker, type DashboardFilters } from "@/lib/dashboard";
 import { currentSession } from "@/lib/identity/session";
-import type { OpsProject } from "@/lib/ops-contract";
+import { canAccessProject, hasUnrestrictedProjectAccess, type OpsProject } from "@/lib/ops-contract";
 import { overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
 import { opsStore } from "@/lib/ops-db";
 import { SKILL_IDS } from "@/lib/skills";
@@ -41,10 +41,12 @@ export default async function Home({ searchParams }: { searchParams: Search }) {
   if (actor.role==="ASSESSOR") redirect("/assess");
 
   // Null means org-wide access; an empty set means no access to legacy rows.
-  const projects = overlayProjectLabels(await opsStore().list<OpsProject>("projects", { active: true }),session.projectDisplays).filter(p=>p.active);
-  const mapped = mapOverviewSites(projects);
-  const allowedSites = actor.role === "ORG_ADMIN" ? null
-    : new Set([...mapped].flatMap(([id, alias]) => actor.projectIds.includes(id) ? [alias] : []));
+  const active = overlayProjectLabels(await opsStore().list<OpsProject>("projects", { active: true }),session.projectDisplays).filter(p=>p.active);
+  const projects = actor.projectScope === "LMS_MAPPED" ? active.filter(p=>canAccessProject(actor,p.id)) : active;
+  const aliases = mapOverviewSites(active); // A duplicate across scopes still invalidates the alias.
+  const mapped = new Map([...aliases].filter(([id])=>actor.projectScope !== "LMS_MAPPED" || canAccessProject(actor,id)));
+  const allowedSites = hasUnrestrictedProjectAccess(actor) ? null
+    : new Set([...mapped].flatMap(([id, alias]) => canAccessProject(actor,id) ? [alias] : []));
 
   const initialFilters = filtersFrom(await searchParams);
   if (allowedSites && initialFilters.site && !allowedSites.has(initialFilters.site)) {
