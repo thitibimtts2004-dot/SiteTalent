@@ -32,7 +32,7 @@ globalThis.fetch=async (input,init)=>{
     if(!catalogAvailable)return Response.json({},{status:404});
     const ids=JSON.parse(String(init?.body)).ids;
     assert.deepEqual(ids,(process.env.SITETALENT_IDENTITY_MODE==="lms"||process.env.SITETALENT_LMS_PARALLEL_ENABLED==="true"&&roleId==="MD")?["P003","P004"]:assigned);
-    return Response.json({data:{projects:ids.map((id:string)=>({id,projectName:id,projectCode:id,referenceCode:id,department:"PD",revision:"0:1",status:id==="P004"||!activeNow?"ระงับชั่วคราว":"กำลังดำเนินการอยู่"}))}});
+    return Response.json({data:{projects:ids.map((id:string)=>({id,projectName:id,projectCode:id,referenceCode:id==="P003"?"":id,department:"PD",revision:"0:1",status:id==="P004"||!activeNow?"ระงับชั่วคราว":"กำลังดำเนินการอยู่"}))}});
   }
   if(u.pathname.endsWith("/project-grants")){
     assert.equal((init?.headers as Record<string,string>).Authorization,"Bearer "+token);

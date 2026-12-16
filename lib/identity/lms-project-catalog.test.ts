@@ -22,3 +22,11 @@ test("native editor URL keeps the LMS origin and uses the canonical identity onl
  assert.equal(lmsProjectEditorUrl("edit","P003"),"https://labor-management-system-33b06.web.app/project-management/?editor=edit&projectId=P003");
  assert.throws(()=>lmsProjectEditorUrl("edit","https://example.invalid"));
 });
+
+test("a mapped legacy project remains usable when referenceCode is blank",()=>{
+ const p003={...base,id:"P003",projectName:"Live Ramintra",projectCode:"LR",referenceCode:""};
+ const live=[{lmsId:"P003",siteTalentId:"live-ramintra"}];
+ assert.deepEqual(parseLmsProjects([p003],live),[{...p003,siteTalentId:"live-ramintra"}]);
+ assert.equal(parseLmsProjects([{...p003,id:"P004"}],live),null);
+ assert.equal(parseLmsProjects([{...p003,referenceCode:"a".repeat(51)}],live),null);
+});

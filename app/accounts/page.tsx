@@ -91,7 +91,7 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
               <h3 className="break-words font-semibold">{canonical?.projectName??p.name}</h3>
               <p className="break-words text-xs text-slate-600">SiteTalent: {p.id}</p>
               {canonical ? <>
-                <p className="break-words text-sm text-slate-700">LMS: {canonical.id} · {canonical.projectCode} · {canonical.referenceCode}</p>
+                <p className="break-words text-sm text-slate-700">LMS: {canonical.id} · {canonical.projectCode}{canonical.referenceCode&&` · ${canonical.referenceCode}`}</p>
                 <p className="text-sm text-slate-700">{canonical.department} · {canonical.status}</p>
                 <LmsProjectPopup href={lmsProjectEditorUrl("edit",canonical.id)}>แก้ไขใน LMS</LmsProjectPopup>
               </> : <p className="text-sm text-amber-800">ยังไม่มีโครงการ LMS ที่ยืนยันการจับคู่</p>}
