@@ -21,7 +21,9 @@ export function parseLmsProjects(value:unknown, links:readonly Link[]):LinkedLms
   for (const raw of value) {
     const text=(v:unknown,size:number)=>typeof v==="string"&&v.trim().length>0&&v.length<=size;
     if (!raw || typeof raw.id!=="string" || !idShape.test(raw.id) || !index.has(raw.id) || seen.has(raw.id) ||
-        !text(raw.projectName,200)||!text(raw.projectCode,50)||!text(raw.referenceCode,50)||
+        !text(raw.projectName,200)||!text(raw.projectCode,50)||
+        // Legacy LMS rows can have no display-only reference. Join and authorize only by immutable document ID.
+        typeof raw.referenceCode!=="string"||raw.referenceCode.length>50||
         !text(raw.department,64)||!text(raw.revision,200)||!LMS_PROJECT_STATUSES.includes(raw.status)) return null;
     seen.add(raw.id);
     out.push({id:raw.id,siteTalentId:index.get(raw.id)!,projectName:raw.projectName,projectCode:raw.projectCode,

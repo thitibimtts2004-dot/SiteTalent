@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lmsMode,localIdentityEnabled,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
-import { LMS_SESSION_SECONDS,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms,signInLmsWorkspace } from "@/lib/identity/lms-session";
-import { isWorkspaceToken,readWorkspaceAccess } from "@/lib/identity/lms-workspace";
+import { LMS_SESSION_SECONDS,grantLmsAccountProjects,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms,signInLmsWorkspace } from "@/lib/identity/lms-session";
+import { isWorkspaceToken,parallelLmsEnabled,workspaceLoginEnabled } from "@/lib/identity/lms-workspace";
 import { loginDestination } from "@/lib/identity/login-navigation";
 import { readLoginIdentifier } from "@/lib/identity/login-identifier";
 import { OpsError } from "@/lib/ops-contract";
@@ -19,7 +19,7 @@ export const runtime = "nodejs";
 const redirects: Record<string, string> = {
   login:"/login", register:"/register", logout:"/account", password:"/account",
   "owner-setup":"/setup-owner",
-  "project-save":"/accounts", "lms-invite":"/accounts", "user-save":"/accounts", activity:"/login",
+  "project-save":"/accounts", "lms-invite":"/accounts", "lms-project-grant":"/accounts", "user-save":"/accounts", activity:"/login",
 };
 
 const passkeyActions = new Set(["passkey-enroll-start","passkey-enroll-finish","passkey-login-start","passkey-login-finish","passkey-forget"]);
@@ -48,7 +48,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   const lms=lmsMode(), local=localIdentityEnabled();
   if (!lms && !local) return new NextResponse(null,{status:503,headers:{"Cache-Control":"no-store"}});
   if ((!local && (isPasskey || ["owner-setup","password","user-save"].includes(action))) ||
-      (!lms && action==="lms-invite")) return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
+      (!lms && !parallelLmsEnabled() && ["lms-invite","lms-project-grant"].includes(action))) return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
   if (!isPasskey && !Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
   const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
   let expectedOrigin: string;
@@ -64,13 +64,14 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   const insecureSynthetic=process.env.SITETALENT_OPS_TEST_MODE==="memory" &&
     /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(expectedOrigin);
   const cookieAttrs={httpOnly:true,secure:!insecureSynthetic,sameSite:"lax" as const,path:"/"};
-  let workspaceLogin=false;
+  let workspaceLogin=false, legacyLogin=false;
   let loginTarget:ReturnType<typeof loginDestination>="/operations";
   const redirect=(path:string, key?:string, message?:string)=>{
     const url=new URL(path,expectedOrigin);
     if (key && message) url.searchParams.set(key,message);
     if (action==="login" && path==="/login" && loginTarget==="/assess") url.searchParams.set("next",loginTarget);
     if (workspaceLogin && path==="/login") url.searchParams.set("provider","lms");
+    else if (legacyLogin && path==="/login") url.searchParams.set("provider","legacy");
     const response=NextResponse.redirect(url,303);
     response.headers.set("Cache-Control","no-store");
     return response;
@@ -123,7 +124,8 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     if (action==="login") {
       loginTarget=loginDestination(get("next"));
       workspaceLogin=get("provider")==="lms"&&!lms;
-      if (workspaceLogin && !readWorkspaceAccess()) throw new OpsError(403,"ยังไม่เปิดใช้บัญชี LMS ใน SiteTalent");
+      legacyLogin=!workspaceLogin&&parallelLmsEnabled();
+      if (workspaceLogin && !workspaceLoginEnabled()) throw new OpsError(403,"ยังไม่เปิดใช้บัญชี LMS ใน SiteTalent");
       const identifier=readLoginIdentifier(form,lms||workspaceLogin);
       if (lms||workspaceLogin) {
         await takeAttempt(`lms:login:${identifier.toLowerCase()}`,12);
@@ -149,7 +151,8 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     if (action==="register") {
       if (get("password")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านทั้งสองช่องไม่ตรงกัน");
       const email=normalizeEmail(get("email"));
-      if (lms) {
+      if (lms||parallelLmsEnabled()) {
+        workspaceLogin=!lms;
         await takeAttempt(`lms:register:${email}`,6);
         await registerInLms({username:get("username"),email,password:get("password"),name:get("displayName"),code:get("code").trim()});
         return redirect("/login","notice","บัญชี LMS พร้อมใช้งานแล้ว กรุณาเข้าสู่ระบบ");
@@ -168,6 +171,20 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
       return response;
     }
+    if (action==="lms-project-grant") {
+      await grantLmsAccountProjects(request.cookies.get(SESSION_COOKIE)?.value??"",get("uid").trim(),form.getAll("projectLocationIds"));
+      return redirect("/accounts","notice","เพิ่มสิทธิ์โครงการใน LMS แล้ว");
+    }
+    if (action==="lms-invite") {
+      const {code,expiresAt}=await makeLmsInvitation(request.cookies.get(SESSION_COOKIE)?.value??"",{
+        mode:get("mode"),email:get("email"),uid:get("uid").trim(),employeeId:get("employeeId"),
+        department:get("department"),roleId:get("roleId"),emailVerifiedOutOfBand:get("verified")==="yes",
+        projectLocationIds:form.getAll("projectLocationIds").flatMap(ids=>ids.split(",")).map(id=>id.trim()).filter(Boolean),
+      });
+      return new NextResponse(`<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>รหัสเชิญเข้า LMS</title><main><h1>รหัสเชิญเข้า LMS</h1><p>ส่งรหัสนี้ให้เจ้าของอีเมลที่ตรวจสอบแล้วในช่องทางส่วนตัวเท่านั้น</p><p><code>${code}</code></p><p>หมดอายุ ${new Intl.DateTimeFormat("th-TH",{dateStyle:"short",timeStyle:"short",timeZone:"Asia/Bangkok"}).format(expiresAt)} น. เวลาไทย</p><a href="/accounts">กลับไปจัดการโครงการ</a></main></html>`,{
+        headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","X-Robots-Tag":"noindex","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
+      });
+    }
     const user=await currentActor();
     if (!user) return redirect("/login","error","กรุณาเข้าสู่ระบบก่อน");
     if (action==="password") {
@@ -180,16 +197,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       return response;
     }
     if (user.role!=="ORG_ADMIN") return new NextResponse(null,{status:403});
-    if (action==="lms-invite") {
-      const {code,expiresAt}=await makeLmsInvitation(request.cookies.get(SESSION_COOKIE)?.value??"",{
-        mode:get("mode"),email:get("email"),uid:get("uid").trim(),employeeId:get("employeeId"),
-        department:get("department"),roleId:get("roleId"),emailVerifiedOutOfBand:get("verified")==="yes",
-        projectLocationIds:get("projectLocationIds").split(",").map(id=>id.trim()).filter(Boolean),
-      });
-      return new NextResponse(`<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>รหัสเชิญเข้า LMS</title><main><h1>รหัสเชิญเข้า LMS</h1><p>ส่งรหัสนี้ให้เจ้าของอีเมลที่ตรวจสอบแล้วในช่องทางส่วนตัวเท่านั้น</p><p><code>${code}</code></p><p>หมดอายุ ${new Intl.DateTimeFormat("th-TH",{dateStyle:"short",timeStyle:"short",timeZone:"Asia/Bangkok"}).format(expiresAt)} น. เวลาไทย</p><a href="/accounts">กลับไปจัดการโครงการ</a></main></html>`,{
-        headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","X-Robots-Tag":"noindex","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
-      });
-    }
+    if (user.projectScope==="LMS_MAPPED" && (action==="project-save" || action==="user-save")) throw new OpsError(403,"จัดการบัญชีและโครงการใน LMS เท่านั้น");
     if (action==="project-save") {
       if(lms&&(!isOpsMemoryMode()||lmsProjectCatalogEnabled()))throw new OpsError(409,"แก้ทะเบียนโครงการผ่าน LMS เท่านั้น");
       await saveProject(user,{id:get("id"),name:get("name"),active:get("active")==="yes",legacySiteName:get("legacySiteName")});

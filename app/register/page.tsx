@@ -1,4 +1,5 @@
 import { lmsMode,localIdentityEnabled } from "@/lib/identity/lms-mode";
+import { parallelLmsEnabled } from "@/lib/identity/lms-workspace";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -12,8 +13,8 @@ export default async function RegisterPage({searchParams}:{searchParams:Params})
   const actor=await currentActor();
   if (actor) redirect(actor.role==="ASSESSOR"?"/assess":"/operations");
   const status=await searchParams;
-  if (lmsMode()) {
-    const options=await readLmsOptions();
+  if (lmsMode()||parallelLmsEnabled()) {
+    const options=await readLmsOptions(!lmsMode());
     return <IdentityShell title="ลงทะเบียนบัญชี LMS" subtitle="สร้างบัญชีใน LMS ที่เดียว ใช้เข้าได้ทั้ง LMS และ SiteTalent">
       <Feedback error={status.error} notice={status.notice}/>
       {options.registration?<form action="/api/identity/register" method="post" className={formClass}>
@@ -26,7 +27,7 @@ export default async function RegisterPage({searchParams}:{searchParams:Params})
         <p className="text-sm text-slate-600">บัญชีใหม่ใช้รหัสผ่านอย่างน้อย 8 ตัว มีตัวอักษรอังกฤษและตัวเลข สิทธิ์และโครงการมาจากคำเชิญ ไม่ต้องสมัครแยกอีกระบบ</p>
         <button className={buttonClass} type="submit">บันทึกบัญชี LMS</button>
       </form>:<p role="status">ยังไม่เปิดการลงทะเบียน LMS กรุณาติดต่อผู้ดูแล</p>}
-      <Link className="mt-4 block text-sm font-semibold text-purple-700 underline" href="/login">กลับไปเข้าสู่ระบบ</Link>
+      <Link className="mt-4 block text-sm font-semibold text-purple-700 underline" href={parallelLmsEnabled()?"/login?provider=lms":"/login"}>กลับไปเข้าสู่ระบบ</Link>
     </IdentityShell>;
   }
   if (!localIdentityEnabled()) redirect("/login");
@@ -44,6 +45,6 @@ export default async function RegisterPage({searchParams}:{searchParams:Params})
       <Field label="ยืนยันรหัสผ่าน"><input className={inputClass} name="confirmPassword" type="password" autoComplete="new-password" minLength={12} maxLength={256} required /></Field>
       <button className={`${buttonClass} w-full`} type="submit" disabled={!projects.length}>ส่งคำขอลงทะเบียน</button>
     </form>
-    <Link className="mt-4 inline-block text-sm font-semibold text-purple-700 underline" href="/login">กลับไปเข้าสู่ระบบ</Link>
+    <Link className="mt-4 inline-block text-sm font-semibold text-purple-700 underline" href={parallelLmsEnabled()?"/login?provider=lms":"/login"}>กลับไปเข้าสู่ระบบ</Link>
   </IdentityShell>;
 }
