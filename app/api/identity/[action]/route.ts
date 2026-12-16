@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lmsMode,localIdentityEnabled,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
-import { LMS_SESSION_SECONDS,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms } from "@/lib/identity/lms-session";
+import { LMS_SESSION_SECONDS,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms,signInLmsWorkspace } from "@/lib/identity/lms-session";
+import { isWorkspaceToken,readWorkspaceAccess } from "@/lib/identity/lms-workspace";
 import { loginDestination } from "@/lib/identity/login-navigation";
 import { readLoginIdentifier } from "@/lib/identity/login-identifier";
 import { OpsError } from "@/lib/ops-contract";
@@ -63,11 +64,13 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   const insecureSynthetic=process.env.SITETALENT_OPS_TEST_MODE==="memory" &&
     /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(expectedOrigin);
   const cookieAttrs={httpOnly:true,secure:!insecureSynthetic,sameSite:"lax" as const,path:"/"};
+  let workspaceLogin=false;
   let loginTarget:ReturnType<typeof loginDestination>="/operations";
   const redirect=(path:string, key?:string, message?:string)=>{
     const url=new URL(path,expectedOrigin);
     if (key && message) url.searchParams.set(key,message);
     if (action==="login" && path==="/login" && loginTarget==="/assess") url.searchParams.set("next",loginTarget);
+    if (workspaceLogin && path==="/login") url.searchParams.set("provider","lms");
     const response=NextResponse.redirect(url,303);
     response.headers.set("Cache-Control","no-store");
     return response;
@@ -78,6 +81,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     if (isPasskey) {
       const origin=expectedOrigin;
       const session=request.cookies.get(SESSION_COOKIE)?.value ?? "";
+      if (isWorkspaceToken(session)) throw new OpsError(403,"เข้าสู่ระบบด้วยบัญชี LMS ใหม่เพื่อปลดล็อก");
       const browser=request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value;
       const json=(body:object)=>NextResponse.json(body,{headers:{"Cache-Control":"private, no-store"}});
       if (action==="passkey-forget") {
@@ -107,7 +111,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       const token=request.cookies.get(SESSION_COOKIE)?.value;
       const age=get("ageMs");
       if (!/^\d{1,5}$/.test(age)) return NextResponse.json({ error:"ข้อมูลกิจกรรมไม่ถูกต้อง" },{status:400,headers});
-      const idle=token ? await (lms?recordLmsActivity(token,Number(age)):recordSessionActivity(token,Number(age))) : null;
+      const idle=token ? await ((lms||isWorkspaceToken(token))?recordLmsActivity(token,Number(age)):recordSessionActivity(token,Number(age))) : null;
       return idle ? NextResponse.json(idle,{headers})
         : NextResponse.json({ error:"เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" },{status:401,headers});
     }
@@ -118,13 +122,15 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     }
     if (action==="login") {
       loginTarget=loginDestination(get("next"));
-      const identifier=readLoginIdentifier(form,lms);
-      if (lms) {
+      workspaceLogin=get("provider")==="lms"&&!lms;
+      if (workspaceLogin && !readWorkspaceAccess()) throw new OpsError(403,"ยังไม่เปิดใช้บัญชี LMS ใน SiteTalent");
+      const identifier=readLoginIdentifier(form,lms||workspaceLogin);
+      if (lms||workspaceLogin) {
         await takeAttempt(`lms:login:${identifier.toLowerCase()}`,12);
-        const {token,actor}=await signInLms(identifier,get("password"));
+        const {token,actor}=await (workspaceLogin?signInLmsWorkspace:signInLms)(identifier,get("password"));
         const response=redirect(actor.role==="ASSESSOR"?"/assess":loginTarget);
         response.cookies.set(SESSION_COOKIE,token,{...cookieAttrs,maxAge:LMS_SESSION_SECONDS});
-        response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
+        if (!workspaceLogin) response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
         return response;
       }
       const token=await login({email:identifier,password:get("password")});
@@ -154,16 +160,18 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     }
     if (action==="logout") {
       const token=request.cookies.get(SESSION_COOKIE)?.value;
-      if (token) await (lms?revokeLmsSession(token):revokeToken(token));
-      if (local) await forgetPasskeyBrowser(request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value);
+      workspaceLogin=!!token&&isWorkspaceToken(token);
+      if (token) await ((lms||workspaceLogin)?revokeLmsSession(token):revokeToken(token));
+      if (local&&!workspaceLogin) await forgetPasskeyBrowser(request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value);
       const response=redirect("/login","notice","ออกจากระบบแล้ว");
-      response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
+      if (!workspaceLogin) response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
       response.cookies.set(SESSION_COOKIE,"",{...cookieAttrs,maxAge:0});
       return response;
     }
     const user=await currentActor();
     if (!user) return redirect("/login","error","กรุณาเข้าสู่ระบบก่อน");
     if (action==="password") {
+      if (user.projectScope==="LMS_MAPPED") throw new OpsError(403,"แก้รหัสผ่านใน LMS เท่านั้น");
       if (get("newPassword")!==get("confirmPassword")) throw new OpsError(400,"รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน");
       await changePassword(user,get("oldPassword"),get("newPassword"));
       const response=redirect("/login","notice","เปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบใหม่");

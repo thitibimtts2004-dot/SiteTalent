@@ -16,7 +16,7 @@ export default async function MyAccountPage({searchParams}:{searchParams:Params}
   const session=await currentSession();
   if (!session) redirect("/login");
   const { actor:user, idle }=session;
-  if (!localIdentityEnabled()) return <IdentityShell title="บัญชี LMS" subtitle={user.displayName}>
+  if (!localIdentityEnabled() || user.projectScope==="LMS_MAPPED") return <IdentityShell title="บัญชี LMS" subtitle={user.displayName}>
     <p>บัญชีและรหัสผ่านจัดการใน LMS เท่านั้น ไม่ต้องตั้งรหัสผ่านแยกใน SiteTalent</p>
     <div className="mt-4 flex flex-wrap gap-3">
       <Link className={buttonClass} href={LMS_WEB}>เปิด LMS</Link>
