@@ -3,6 +3,7 @@ import { getDataStatus, listWorkers } from "@/lib/data";
 import { LEVEL_KEYS, slimWorker, type DashboardFilters } from "@/lib/dashboard";
 import { currentSession } from "@/lib/identity/session";
 import type { OpsProject } from "@/lib/ops-contract";
+import { overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
 import { opsStore } from "@/lib/ops-db";
 import { SKILL_IDS } from "@/lib/skills";
 import { mapOverviewSites, summarizeProjects } from "@/lib/project-overview";
@@ -40,7 +41,7 @@ export default async function Home({ searchParams }: { searchParams: Search }) {
   if (actor.role==="ASSESSOR") redirect("/assess");
 
   // Null means org-wide access; an empty set means no access to legacy rows.
-  const projects = await opsStore().list<OpsProject>("projects", { active: true });
+  const projects = overlayProjectLabels(await opsStore().list<OpsProject>("projects", { active: true }),session.projectDisplays).filter(p=>p.active);
   const mapped = mapOverviewSites(projects);
   const allowedSites = actor.role === "ORG_ADMIN" ? null
     : new Set([...mapped].flatMap(([id, alias]) => actor.projectIds.includes(id) ? [alias] : []));

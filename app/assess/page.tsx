@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
 import SessionIdleGuard from "@/lib/identity/SessionIdleGuard";
+import { overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
 import { opsStore } from "@/lib/ops-db";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
@@ -20,8 +21,8 @@ export default async function AssessPage() {
   if (!assessmentEnabled()) notFound();
   const codeOnly=codeOnlyAssessmentEnabled();
   const session=codeOnly ? await currentSession() : null;
-  const projects=session ? (await opsStore().list<OpsProject>("projects",{active:true}))
-    .filter(p=>canAccessProject(session.actor,p.id)).map(({id,name})=>({id,name}))
+  const projects=session ? overlayProjectLabels(await opsStore().list<OpsProject>("projects",{active:true}),session.projectDisplays)
+    .filter(p=>p.active&&canAccessProject(session.actor,p.id)&&(!session.projectDisplays||session.actor.projectIds.includes(p.id))).map(({id,name})=>({id,name}))
     .sort((a,b)=>a.name.localeCompare(b.name,"th")) : [];
   return <>{session && <SessionIdleGuard initial={session.idle}/>}<ProposalForm codeOnly={codeOnly} managed={!!session} assessorOnly={session?.actor.role==="ASSESSOR"} projects={projects} /></>;
 }

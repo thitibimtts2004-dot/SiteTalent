@@ -1,9 +1,11 @@
 import { cookies } from "next/headers";
 import { lmsMode,localIdentityEnabled } from "./lms-mode";
+import type { LinkedLmsProject,ProjectDisplay } from "./lms-project-catalog";
 import { getLmsSession } from "./lms-session";
 import { getSessionFromToken } from "./service";
 export const SESSION_COOKIE = "sitetalent_session";
-export async function currentSession() {
+type Local = NonNullable<Awaited<ReturnType<typeof getSessionFromToken>>>;
+export async function currentSession():Promise<(Local&{projectDisplays?:ProjectDisplay[];lmsCatalog?:LinkedLmsProject[];canIssueLmsInvites?:boolean})|null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   return !token ? null : lmsMode() ? getLmsSession(token) : localIdentityEnabled() ? getSessionFromToken(token) : null;
 }

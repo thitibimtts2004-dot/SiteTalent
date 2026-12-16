@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { lmsMode,localIdentityEnabled } from "@/lib/identity/lms-mode";
+import { lmsMode,localIdentityEnabled,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
 import { LMS_SESSION_SECONDS,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms } from "@/lib/identity/lms-session";
 import { loginDestination } from "@/lib/identity/login-navigation";
 import { OpsError } from "@/lib/ops-contract";
+import { isOpsMemoryMode } from "@/lib/ops-db";
 import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
 import {
   changePassword, claimOwnerSetup, login, normalizeEmail, register, revokeToken, saveAccount, saveProject, recordSessionActivity,
@@ -180,6 +181,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
       });
     }
     if (action==="project-save") {
+      if(lms&&(!isOpsMemoryMode()||lmsProjectCatalogEnabled()))throw new OpsError(409,"แก้ทะเบียนโครงการผ่าน LMS เท่านั้น");
       await saveProject(user,{id:get("id"),name:get("name"),active:get("active")==="yes",legacySiteName:get("legacySiteName")});
       return redirect("/accounts","notice","บันทึกโครงการแล้ว");
     }
