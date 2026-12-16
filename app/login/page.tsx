@@ -13,6 +13,7 @@ import RoleGuideLink from "@/components/RoleGuideLink";
 import IdleTimeoutDialog from "@/components/IdleTimeoutDialog";
 import { IDLE_REASON } from "@/lib/identity/idle-config";
 import { Feedback, type Params } from "@/lib/identity/ui";
+import { loginIdentifierField } from "@/lib/identity/login-identifier";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
   if (actor) redirect(actor.role==="ASSESSOR"?"/assess":destination);
   const lms=lmsMode(), local=localIdentityEnabled();
   const opts=lms?await readLmsOptions():null;
+  const identifier = loginIdentifierField(lms, opts?.emailEnabled === true);
   const remembered = local&&(await cookies()).has(REMEMBERED_BROWSER_COOKIE);
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">
@@ -49,8 +51,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
           <form action="/api/identity/login" method="post" className="space-y-4">
             <input type="hidden" name="next" value={destination} />
             <div>
-              <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">{lms?(opts?.emailEnabled?"Username หรือ Email":"Username ของ LMS"):"อีเมล"}</label>
-              <input id="login-email" className={formInput} name={lms?"username":"email"} type={lms?"text":"email"} inputMode={lms?"text":"email"} autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} required />
+              <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-800">{identifier.label}</label>
+              <input id="login-email" className={formInput} name={identifier.name} type="text" inputMode={identifier.inputMode} autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} required />
             </div>
             <div>
               <label htmlFor="login-password" className="mb-1.5 block text-sm font-semibold text-slate-800">รหัสผ่าน</label>

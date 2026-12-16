@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { lmsMode,localIdentityEnabled,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
 import { LMS_SESSION_SECONDS,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms } from "@/lib/identity/lms-session";
 import { loginDestination } from "@/lib/identity/login-navigation";
+import { readLoginIdentifier } from "@/lib/identity/login-identifier";
 import { OpsError } from "@/lib/ops-contract";
 import { isOpsMemoryMode } from "@/lib/ops-db";
 import { SESSION_COOKIE, currentActor } from "@/lib/identity/session";
@@ -117,15 +118,16 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     }
     if (action==="login") {
       loginTarget=loginDestination(get("next"));
+      const identifier=readLoginIdentifier(form,lms);
       if (lms) {
-        await takeAttempt(`lms:login:${get("username").trim().toLowerCase().slice(0,254)}`,12);
-        const {token,actor}=await signInLms(get("username"),get("password"));
+        await takeAttempt(`lms:login:${identifier.toLowerCase()}`,12);
+        const {token,actor}=await signInLms(identifier,get("password"));
         const response=redirect(actor.role==="ASSESSOR"?"/assess":loginTarget);
         response.cookies.set(SESSION_COOKIE,token,{...cookieAttrs,maxAge:LMS_SESSION_SECONDS});
         response.cookies.set(REMEMBERED_BROWSER_COOKIE,"",{...cookieAttrs,maxAge:0});
         return response;
       }
-      const token=await login({email:get("email"),password:get("password")});
+      const token=await login({email:identifier,password:get("password")});
       const response=redirect(loginTarget);
       const prior=request.cookies.get(REMEMBERED_BROWSER_COOKIE)?.value;
       if (prior) {
