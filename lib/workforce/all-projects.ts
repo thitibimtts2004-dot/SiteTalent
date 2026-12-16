@@ -1,4 +1,4 @@
-import { assertProjectAccess, OpsError, type OpsActor, type OpsProject } from "../ops-contract";
+import { assertProjectAccess, canAccessProject, hasUnrestrictedProjectAccess, OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore } from "../ops-db";
 import { workforceBucket, TRANSFER_BUCKETS } from "./service";
 import type { Transfer, Worker, WorkerKind } from "./types";
@@ -30,9 +30,14 @@ export async function readAllProjects(actor:OpsActor,scope:AllScope,cursor:strin
   const transfers=scope.panel==="TRANSFERS";
   const lanes=transfers?TRANSFER_BUCKETS.length*2:1;
   const start=parseCursor(cursor,lanes);
-  const projects=await db.list<OpsProject>("projects",{active:true},MAX_ACTIVE_PROJECTS+1);
-  if(projects.length>MAX_ACTIVE_PROJECTS) throw new OpsError(409,"มีโครงการเปิดใช้งานเกินขอบเขตมุมมองรวม กรุณาเลือกทีละโครงการ");
-  const ids=projects.map(p=>p.id).filter(validId).sort();
+  const overflow=()=>new OpsError(409,"มีโครงการเปิดใช้งานเกินขอบเขตมุมมองรวม กรุณาเลือกทีละโครงการ");
+  const scopeIds=[...new Set(actor.projectIds)].filter(validId);
+  if(!hasUnrestrictedProjectAccess(actor)&&scopeIds.length>MAX_ACTIVE_PROJECTS) throw overflow();
+  const projects=hasUnrestrictedProjectAccess(actor)
+    ? await db.list<OpsProject>("projects",{active:true},MAX_ACTIVE_PROJECTS+1)
+    : (await Promise.all(scopeIds.map(id=>db.get<OpsProject>("projects",id)))).filter((p):p is OpsProject=>p?.active===true);
+  if(projects.length>MAX_ACTIVE_PROJECTS) throw overflow();
+  const ids=projects.map(p=>p.id).filter(id=>validId(id)&&canAccessProject(actor,id)).sort();
   const active=new Set(ids);
   const items:Array<Worker|Transfer>=[];
   const emitted=new Set<string>();

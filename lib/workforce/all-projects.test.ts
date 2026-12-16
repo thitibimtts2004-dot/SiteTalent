@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { OpsError,type OpsActor } from "../ops-contract";
 import { createMemoryOpsStore } from "../ops-db";
-import { ALL_PROJECT_MAX_WINDOWS,ALL_PROJECT_PAGE_SIZE,readAllProjects } from "./all-projects";
+import { ALL_PROJECT_MAX_WINDOWS,ALL_PROJECT_PAGE_SIZE,readAllProjects,readArchivedProject } from "./all-projects";
 import type { Worker,WorkerKind,Transfer } from "./types";
+import { createTransfer, createTransferGroup, listRoster, listTransfers } from "./service";
 const org:OpsActor={id:"org",email:"org@example.invalid",displayName:"Synthetic org",role:"ORG_ADMIN",projectIds:[]};
 const site:OpsActor={...org,id:"site",role:"SITE_ADMIN",projectIds:["a","b"]};
 const status=(n:number)=>(e:unknown)=>e instanceof OpsError&&e.status===n;
@@ -97,4 +98,44 @@ test("aggregate pagination does not run on unauthorized actor or invalid cursor 
   const chunk=await readAllProjects(org,tr,null,db as typeof raw);
   assert.equal(queries,ALL_PROJECT_MAX_WINDOWS);
   assert.ok(chunk.next);
+});
+
+test("LMS central admins can aggregate only mapped active projects, including an empty mapping", async()=>{
+  const db=await seed();
+  const scoped:OpsActor={...org,projectScope:"LMS_MAPPED",projectIds:["b","x"]};
+  const page=await readAllProjects(scoped,ro(),null,db);
+  assert.deepEqual(page.activeProjectIds,["b"]);
+  assert.ok(page.items.length>0);
+  assert.ok(page.items.every(row=>"projectId" in row && row.projectId==="b"));
+  await assert.rejects(readArchivedProject(scoped,"a","COMPANY",null,db),status(403));
+  const unlinked=await readAllProjects({...scoped,projectIds:[]},ro(),null,db);
+  assert.deepEqual(unlinked,{items:[],activeProjectIds:[],next:null});
+  const old=await readAllProjects(org,ro(),null,db);
+  assert.deepEqual(old.activeProjectIds,["a","b","c"]);
+  assert.ok(old.next);
+  await assert.rejects(readAllProjects(scoped,ro(),old.next,db),status(409));
+});
+
+test("non-paginated LMS central transfer view cannot read unrelated projects", async()=>{
+  const db=await seed();
+  const scoped:OpsActor={...org,projectScope:"LMS_MAPPED",projectIds:["b"]};
+  const results=await listTransfers(scoped,{},db);
+  assert.ok(results.length>0);
+  assert.ok(results.every(t=>[t.sourceProjectId,t.destinationProjectId].includes("b")));
+  await assert.rejects(listTransfers(scoped,{projectId:"a"},db),status(403));
+  assert.deepEqual(await listTransfers({...scoped,projectIds:[]},{},db),[]);
+  assert.ok((await listTransfers(org,{},db)).some(t=>t.id==="XZ"));
+});
+
+test("LMS central workforce reads and new transfers enforce project membership without changing legacy central access",async()=>{
+  const db=await seed();
+  const scoped:OpsActor={...org,projectScope:"LMS_MAPPED",projectIds:["a"]};
+  await assert.rejects(listRoster(scoped,{projectId:"b",kind:"COMPANY"},db),status(403));
+  assert.ok((await listRoster(org,{projectId:"b",kind:"COMPANY"},db)).length>0);
+  const workers=[{workerId:"A000",kind:"COMPANY" as const,expectedRevision:1},{workerId:"A001",kind:"COMPANY" as const,expectedRevision:1}];
+  await assert.rejects(createTransfer(scoped,{...workers[0],destinationProjectId:"b",reason:"Scoped test"},db),status(403));
+  await assert.rejects(createTransferGroup(scoped,{sourceProjectId:"a",destinationProjectId:"b",workers,reason:"Scoped test"},db),status(403));
+  const untouched=await db.get<Worker>("companyWorkforce","A000");
+  assert.equal(untouched?.pendingTransferId,null);
+  assert.equal(untouched?.revision,1);
 });
