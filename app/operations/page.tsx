@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
 import WorkspaceShell from "@/components/WorkspaceShell";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
+import { overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
 import { opsStore } from "@/lib/ops-db";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
 import { companyLmsHandoff } from "@/lib/workforce/company-native-lms";
@@ -16,11 +17,11 @@ export default async function OperationsPage() {
   if (!session) redirect("/login");
   const { actor, idle } = session;
   if (actor.role==="ASSESSOR") redirect("/assess");
-  const active = (await opsStore().list<OpsProject>("projects", { active: true }))
-    .sort((a,b) => a.name.localeCompare(b.name,"th"));
+  const active = overlayProjectLabels(await opsStore().list<OpsProject>("projects", { active: true }),session.projectDisplays)
+    .filter(p=>p.active).sort((a,b) => a.name.localeCompare(b.name,"th"));
   // Other project names and IDs are needed solely to select a transfer destination.
   const options = active.map(({ id, name }) => ({ id, name }));
-  const managed = active.filter((p) => canAccessProject(actor,p.id)).map(({ id, name, legacySiteName }) => ({
+  const managed = active.filter((p) => canAccessProject(actor,p.id)&&(!session.projectDisplays||actor.projectIds.includes(p.id))).map(({ id, name, legacySiteName }) => ({
     id, name, hasLegacy: Boolean(legacySiteName),
   }));
   return (

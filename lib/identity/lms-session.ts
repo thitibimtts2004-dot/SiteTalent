@@ -3,7 +3,8 @@ import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { isOpsMemoryMode, opsStore } from "../ops-db";
 import { ACTIVITY_MAX_AGE_MS, ACTIVITY_WRITE_MS, SESSION_IDLE_MS, type IdleState } from "./idle-config";
 import { LMS_PROJECT, lmsPrincipal } from "./lms-principal";
-import { lmsMode } from "./lms-mode";
+import { lmsMode,lmsProjectCatalogEnabled } from "./lms-mode";
+import { LMS_PROJECT_ACTIVE,parseLmsProjects,projectDisplays,type LinkedLmsProject } from "./lms-project-catalog";
 
 const SESSION_BUCKET = "lmsIdentitySessions";
 export const LMS_SESSION_SECONDS = 55 * 60;
@@ -74,15 +75,30 @@ async function actorFor(idToken:string, store:Store, expectedUid?:string) {
   const principal=await lmsPrincipal(idToken,{
     async verifyIdToken() { return {uid:info.uid,aud:info.aud,iss:info.iss}; }, // only the LMS Admin SDK result
     async loadProfile(uid) {return uid===info.uid ? {id:uid,isActive:true,roleId:info.roleId,projectLocationIds:info.projectLocationIds}:null;},
-  },mapped).catch(() => {throw userError();});
+  },mapped,(process.env.SITETALENT_LMS_OWNER_UIDS??"").split(",").map(s=>s.trim())).catch(() => {throw userError();});
   if (principal.role==="GOD" && !(process.env.SITETALENT_LMS_GOD_UIDS??"").split(",").map(s=>s.trim()).includes(principal.uid))
     throw userError();
   const active = await Promise.all(principal.projectIds.map(id=>store.get<OpsProject>("projects",id)));
-  const projectIds = active.filter(p=>p?.active).map(p=>p!.id);
-  if (principal.role!=="GOD" && !projectIds.length) throw userError();
+  let catalog:LinkedLmsProject[] | undefined;
+  if (lmsProjectCatalogEnabled()) {
+    const allowed = new Set(principal.projectIds);
+    const projectLinks = mapped.filter(link=>allowed.has(link.siteTalentId));
+    catalog = [];
+    for (let offset=0;offset<projectLinks.length;offset+=100) {
+      const chunk=projectLinks.slice(offset,offset+100);
+      const result=(await json(endpoint()+"/api/auth/sitetalent/projects/query",post({ids:chunk.map(l=>l.lmsId)},idToken))).data;
+      const parsed=parseLmsProjects(result?.projects,chunk);
+      if(!parsed)throw unavailable();
+      catalog.push(...parsed);
+    }
+  }
+  const liveActive=catalog&&new Set(catalog.filter(p=>p.status===LMS_PROJECT_ACTIVE).map(p=>p.siteTalentId));
+  const projectIds = active.filter(p=>p?.active&&(!liveActive||liveActive.has(p.id))).map(p=>p!.id);
+  const orgAdmin=principal.role==="GOD"||principal.role==="MD";
+  if (!orgAdmin && !projectIds.length) throw userError();
   const actor: OpsActor = { id:`lms_${principal.uid}`, email:"", displayName:info.name||info.username||"บัญชี LMS",
-    role:principal.role==="GOD"?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds };
-  return {actor, info};
+    role:orgAdmin?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds };
+  return {actor, info, catalog};
 }
 function idle(s:Session|null, now:number): IdleState | null {
   if (!s || !Number.isSafeInteger(s.expiresAt) || !Number.isSafeInteger(s.lastActivityAt) ||
@@ -118,9 +134,9 @@ export async function getLmsSession(token:string,store=opsStore()) {
   try {
     const valid=await load(token,store,Date.now());
     if (!valid) return null;
-    const {actor}=await actorFor(valid.s.idToken,store,valid.s.uid);
+    const {actor,info,catalog}=await actorFor(valid.s.idToken,store,valid.s.uid);
     const checked=idle(valid.s,Date.now());
-    return checked?{actor,idle:checked}:null;
+    return checked?{actor,idle:checked,canIssueLmsInvites:info.roleId==="GOD",projectDisplays:catalog&&projectDisplays(catalog),lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined}:null;
   } catch { return null; }
 }
 export async function recordLmsActivity(token:string,ageMs:number,store=opsStore()) {
@@ -158,7 +174,7 @@ export async function registerInLms(input:{code:string; username:string; email:s
 export async function makeLmsInvitation(token:string, input:Record<string,unknown>,store=opsStore()) {
   const initial=await load(token,store,Date.now());
   const allowed=await getLmsSession(token,store);
-  if (!initial || allowed?.actor.role!=="ORG_ADMIN") throw new OpsError(403,"สำหรับผู้ดูแล LMS ที่ได้รับอนุญาตเท่านั้น");
+  if (!initial || allowed?.canIssueLmsInvites!==true) throw new OpsError(403,"สำหรับผู้ดูแล LMS ที่ได้รับอนุญาตเท่านั้น");
   if (input.mode==="create") {
     const mapped=new Set(links().map(x=>x.lmsId));
     if (!Array.isArray(input.projectLocationIds) || input.projectLocationIds.some(id=>!mapped.has(id)))

@@ -1,4 +1,4 @@
-import { lmsMode } from "@/lib/identity/lms-mode";
+import { lmsMode,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import { redirect } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
@@ -6,6 +6,8 @@ import WorkspaceShell from "@/components/WorkspaceShell";
 import { adminOverview, type AccountStatus } from "@/lib/identity/service";
 import { buttonClass,Feedback,Field,formClass,IdentityShell,inputClass,type Params } from "@/lib/identity/ui";
 import type { OpsProject } from "@/lib/ops-contract";
+import { lmsProjectEditorUrl,overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
+import LmsProjectPopup from "./LmsProjectPopup";
 
 export const dynamic="force-dynamic";
 const labels:Record<AccountStatus,string>={PENDING:"รออนุมัติ",ACTIVE:"เปิดใช้งาน",DISABLED:"ปิดใช้งาน"};
@@ -25,11 +27,13 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   if (!session) redirect("/login");
   const { actor:user, idle }=session;
   if (user.role!=="ORG_ADMIN") redirect("/operations");
-  const [status,{accounts,projects}]=await Promise.all([searchParams,adminOverview(user)]);
+  const [status,{accounts,projects:localProjects}]=await Promise.all([searchParams,adminOverview(user)]);
+  const projects=overlayProjectLabels(localProjects,session.projectDisplays);
+  const linked=new Map((session.lmsCatalog??[]).map(p=>[p.siteTalentId,p]));
   const lms=lmsMode();
-  const registration=lms&&(await readLmsOptions()).registration;
+  const registration=lms&&session.canIssueLmsInvites&&(await readLmsOptions()).registration;
   const active=projects.filter((p)=>p.active);
-  return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle={lms?"ออกรหัสเชิญบัญชี LMS และจัดการโครงการ SiteTalent":"อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้"} wide>
+  return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle={lms?"บัญชีใช้ LMS และงานทะเบียนโครงการใช้สิทธิ์ตามบทบาทใน LMS":"อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้"} wide>
     <Feedback error={status.error} notice={status.notice}/>
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <section className="space-y-3" aria-labelledby="users-heading">
@@ -63,8 +67,32 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
       </section>
       <section className="space-y-3" aria-labelledby="projects-heading">
         <h2 className="text-lg font-semibold" id="projects-heading">โครงการก่อสร้าง</h2>
-        <ProjectForm/>
-        {projects.map((p)=><details key={p.id} className="rounded-xl border border-slate-200 bg-white"><summary className="cursor-pointer break-words px-4 py-3 text-sm font-semibold">{p.name} ({p.id}) · {p.active?"เปิดใช้งาน":"ปิดใช้งาน"}</summary><ProjectForm project={p}/></details>)}
+        {lms ? lmsProjectCatalogEnabled() ? <>
+          <div className={formClass}>
+            <p className="text-sm text-slate-700">สร้างและแก้ทะเบียนในฟอร์ม LMS ตัวจริง ข้อมูลบันทึกใน LMS แห่งเดียว</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <LmsProjectPopup href={lmsProjectEditorUrl("create")}>สร้างโครงการใน LMS</LmsProjectPopup>
+              <a href={lmsProjectEditorUrl("create")} target="_blank" rel="noopener noreferrer" className="text-sm underline">เปิดในแท็บใหม่</a>
+            </div>
+            <p className="text-xs text-slate-600">โครงการใหม่ต้องยืนยันการจับคู่รหัสก่อน จึงจะใช้กับสิทธิ์ SiteTalent ได้</p>
+          </div>
+          {projects.map((p)=>{
+            const canonical=linked.get(p.id);
+            return <article key={p.id} className={formClass}>
+              <h3 className="break-words font-semibold">{canonical?.projectName??p.name}</h3>
+              <p className="break-words text-xs text-slate-600">SiteTalent: {p.id}</p>
+              {canonical ? <>
+                <p className="break-words text-sm text-slate-700">LMS: {canonical.id} · {canonical.projectCode} · {canonical.referenceCode}</p>
+                <p className="text-sm text-slate-700">{canonical.department} · {canonical.status}</p>
+                <LmsProjectPopup href={lmsProjectEditorUrl("edit",canonical.id)}>แก้ไขใน LMS</LmsProjectPopup>
+              </> : <p className="text-sm text-amber-800">ยังไม่มีโครงการ LMS ที่ยืนยันการจับคู่</p>}
+            </article>;
+          })}
+        </> : <p className="text-sm text-slate-600">ทะเบียนโครงการจะจัดการผ่าน LMS เมื่อเปิดการเชื่อมแล้ว</p>
+        : <>
+          <ProjectForm/>
+          {projects.map((p)=><details key={p.id} className="rounded-xl border border-slate-200 bg-white"><summary className="cursor-pointer break-words px-4 py-3 text-sm font-semibold">{p.name} ({p.id}) · {p.active?"เปิดใช้งาน":"ปิดใช้งาน"}</summary><ProjectForm project={p}/></details>)}
+        </>}
       </section>
     </div>
   </IdentityShell></WorkspaceShell>;
