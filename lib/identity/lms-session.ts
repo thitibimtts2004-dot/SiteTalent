@@ -6,6 +6,8 @@ import { LMS_PROJECT, lmsPrincipal } from "./lms-principal";
 import { lmsMode,lmsProjectCatalogEnabled } from "./lms-mode";
 import { LMS_PROJECT_ACTIVE,parseLmsProjects,projectDisplays,type LinkedLmsProject } from "./lms-project-catalog";
 
+import { readLmsPilot } from "./lms-pilot";
+
 const SESSION_BUCKET = "lmsIdentitySessions";
 export const LMS_SESSION_SECONDS = 55 * 60;
 const PRODUCTION = "https://lms-backend-515109143375.asia-southeast1.run.app";
@@ -21,8 +23,8 @@ type Store = ReturnType<typeof opsStore>;
 const userError = () => new OpsError(401,"ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่มีสิทธิ์ใน SiteTalent");
 const unavailable = () => new OpsError(503,"ยังเชื่อมระบบ LMS ไม่ได้ กรุณาติดต่อผู้ดูแล");
 
-function endpoint() {
-  if (!lmsMode()) throw unavailable();
+function endpoint(pilot=false) {
+  if (!lmsMode() && !(pilot&&readLmsPilot())) throw unavailable();
   const local = isOpsMemoryMode();
   const origin = process.env.SITETALENT_LMS_ORIGIN || PRODUCTION;
   if ((!local && origin !== PRODUCTION) || (local && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{1,4}$/.test(origin))) throw unavailable();
@@ -60,9 +62,9 @@ const post = (body:Record<string,unknown>, bearer?:string): RequestInit => ({
   method:"POST", headers:{"Content-Type":"application/json", ...(bearer?{Authorization:`Bearer ${bearer}`}:{})},
   body:JSON.stringify(body),
 });
-async function scope(idToken:string): Promise<Scope> {
+async function scope(idToken:string,pilot=false): Promise<Scope> {
   if (!tokenShape.test(idToken)) throw userError();
-  const raw = (await json(endpoint()+"/api/auth/sitetalent/scope",{ headers:{Authorization:`Bearer ${idToken}`} })).data;
+  const raw = (await json(endpoint(pilot)+"/api/auth/sitetalent/scope",{ headers:{Authorization:`Bearer ${idToken}`} })).data;
   if (!raw || !boundedId.test(raw.uid??"") || raw.aud!==LMS_PROJECT ||
       raw.iss!==`https://securetoken.google.com/${LMS_PROJECT}` || !Number.isSafeInteger(raw.exp) ||
       raw.exp*1000<=Date.now() || typeof raw.username!=="string" || typeof raw.name!=="string") throw userError();
@@ -106,19 +108,35 @@ function idle(s:Session|null, now:number): IdleState | null {
   const idleExpiresAt=Math.min(s.expiresAt,s.lastActivityAt+SESSION_IDLE_MS);
   return idleExpiresAt>now?{activityId:s.activityId,idleExpiresAt,nextWriteAt:s.lastWriteAt+ACTIVITY_WRITE_MS,checkedAt:now}:null;
 }
-export async function signInLms(username:string, password:string, store=opsStore()) {
+async function authenticateLms(username:string,password:string,pilot=false) {
   username=username.trim();
   if (!username || username.length>254 || !password || Buffer.byteLength(password)>1024) throw userError();
   const destination=tokenEndpoint();
-  const returned=(await json(endpoint()+"/api/auth/login",post({username,password}))).data;
+  const returned=(await json(endpoint(pilot)+"/api/auth/login",post({username,password}))).data;
   if (!returned || typeof returned.token!=="string" || !tokenShape.test(returned.token) ||
       typeof returned.user?.id!=="string") throw userError();
   const exchanged = await json(destination,post({token:returned.token,returnSecureToken:true}));
   if (typeof exchanged.idToken!=="string") throw userError();
-  const {actor, info}=await actorFor(exchanged.idToken,store,returned.user.id);
+  return {idToken:exchanged.idToken, uid:returned.user.id};
+}
+
+export async function proveLmsPilot(username:string,password:string) {
+  const pilot=readLmsPilot();
+  if (!pilot || username.trim().toLowerCase()!==pilot.username) throw userError();
+  const {idToken,uid}=await authenticateLms(pilot.username,password,true);
+  if (uid!==pilot.uid) throw userError();
+  const profile=await scope(idToken,true);
+  if (profile.uid!==pilot.uid || profile.roleId!=="MD" ||
+      profile.username.trim().toLowerCase()!==pilot.username) throw userError();
+  // No cookie, SiteTalent session, or local credentials are issued.
+}
+
+export async function signInLms(username:string,password:string,store=opsStore()) {
+  const {idToken,uid}=await authenticateLms(username,password);
+  const {actor, info}=await actorFor(idToken,store,uid);
   const token=randomBytes(32).toString("base64url"), now=Date.now();
   await store.run(async tx=>{ tx.set<Session>(SESSION_BUCKET,hash(token),{
-    uid:info.uid,idToken:exchanged.idToken,expiresAt:Math.min(info.exp*1000,now+LMS_SESSION_SECONDS*1000),
+    uid:info.uid,idToken,expiresAt:Math.min(info.exp*1000,now+LMS_SESSION_SECONDS*1000),
     activityId:randomBytes(16).toString("hex"),lastActivityAt:now,lastWriteAt:now,
   }); });
   return {token, actor};
