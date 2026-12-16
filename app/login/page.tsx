@@ -1,5 +1,5 @@
 import { localIdentityEnabled,lmsMode } from "@/lib/identity/lms-mode";
-import { isWorkspaceToken,readWorkspaceAccess } from "@/lib/identity/lms-workspace";
+import { isWorkspaceToken,parallelLmsEnabled,workspaceLoginEnabled } from "@/lib/identity/lms-workspace";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import { cookies } from "next/headers";
 import PasskeyControls from "@/lib/identity/PasskeyControls";
@@ -26,12 +26,14 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
   const actor=await currentActor();
   if (actor) redirect(actor.role==="ASSESSOR"?"/assess":destination);
   const lms=lmsMode(), local=localIdentityEnabled();
-  const opts=lms?await readLmsOptions():null;
-  const workspace=!!readWorkspaceAccess();
+  const workspace=workspaceLoginEnabled();
   const jar=await cookies();
   const requestedWorkspace=!lms&&(status.provider==="lms" || (status.provider===undefined &&
-    status[IDLE_REASON.param]===IDLE_REASON.value && isWorkspaceToken(jar.get(SESSION_COOKIE)?.value??"")));
+    (status[IDLE_REASON.param]===IDLE_REASON.value
+      ? isWorkspaceToken(jar.get(SESSION_COOKIE)?.value??"")
+      : parallelLmsEnabled())));
   const workspaceLogin=workspace&&requestedWorkspace;
+  const opts=lms||workspaceLogin&&parallelLmsEnabled()?await readLmsOptions(!lms):null;
   const identifier = loginIdentifierField(lms||requestedWorkspace, opts?.emailEnabled === true);
   const switchQuery=destination==="/assess"?"&next=%2Fassess":"";
   const remembered = local&&jar.has(REMEMBERED_BROWSER_COOKIE);
@@ -54,7 +56,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
             <p className="mt-2 text-sm leading-relaxed text-slate-600">{(lms||workspaceLogin)?"ใช้บัญชี LMS เพื่อเข้า SiteTalent":requestedWorkspace?"ยังไม่เปิดให้ใช้บัญชี LMS ที่หน้านี้":local?"หน้านี้ใช้บัญชี SiteTalent เดิม ไม่ใช่รหัส LMS":"ยังไม่เปิดให้เข้าสู่ระบบ ติดต่อผู้ดูแล"}</p>
           </div>
           <Feedback error={status.error} notice={status.notice} />
-          {workspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href={requestedWorkspace?(destination==="/assess"?"/login?next=%2Fassess":"/login"):`/login?provider=lms${switchQuery}`}>{requestedWorkspace?"ใช้บัญชี SiteTalent เดิม":"ใช้บัญชี LMS (จำกัดสิทธิ์)"}</Link>}
+          {workspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href={requestedWorkspace?`/login?provider=legacy${switchQuery}`:`/login?provider=lms${switchQuery}`}>{requestedWorkspace?"ใช้บัญชี SiteTalent เดิม":"ใช้บัญชี LMS"}</Link>}
           {!workspace&&requestedWorkspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href="/login">กลับไปใช้บัญชี SiteTalent เดิม</Link>}
           {local&&!requestedWorkspace&&<PasskeyControls mode="login" remembered={remembered} destination={destination} />}
           {(!requestedWorkspace||workspaceLogin)&&<form action="/api/identity/login" method="post" className="space-y-4">
@@ -70,9 +72,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
             </div>
             <button className="min-h-12 w-full rounded-xl bg-violet-700 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700" type="submit" disabled={!lms&&!local}>เข้าสู่ระบบ</button>
           </form>}
-          {((local&&!requestedWorkspace)||opts?.registration)&&<div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
+          {((local&&!requestedWorkspace&&!parallelLmsEnabled())||(lms||workspaceLogin)&&opts?.registration)&&<div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
             <span>ยังไม่มีบัญชี?</span>
-            <Link className="rounded-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-700" href="/register" prefetch={false}>{lms?"ลงทะเบียนด้วยรหัสเชิญ LMS":"ลงทะเบียน"}</Link>
+            <Link className="rounded-sm font-semibold text-violet-800 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-700" href="/register" prefetch={false}>{lms||workspaceLogin?"ลงทะเบียนด้วยรหัสเชิญ LMS":"ลงทะเบียน"}</Link>
           </div>}
           <RoleGuideLink audience="admin" className="mt-1 self-start text-violet-800 focus-visible:outline-violet-700" />
           {assessmentEnabled()&&<Link href="/assess" prefetch={false} className="mt-3 inline-flex min-h-11 items-center self-start rounded-sm text-sm font-semibold text-violet-800 underline underline-offset-4">

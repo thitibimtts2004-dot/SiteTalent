@@ -268,6 +268,11 @@ export async function changePassword(actor: OpsActor, oldPassword: string, newPa
   });
 }
 export async function adminOverview(actor: OpsActor, store: AuthStore = opsStore()) {
+  if (actor.projectScope==="LMS_MAPPED") {
+    if (actor.role!=="ORG_ADMIN") throw new OpsError(403,"สงวนสิทธิ์สำหรับผู้ดูแลระบบส่วนกลาง");
+    const projects=(await Promise.all(actor.projectIds.map(id=>store.get<OpsProject>("projects",id)))).filter((p):p is OpsProject=>!!p?.active);
+    return {accounts:[] as AccountSummary[],projects};
+  }
   if (!localIdentityEnabled()) {
     if (actor.role!=="ORG_ADMIN") throw new OpsError(403,"สงวนสิทธิ์สำหรับผู้ดูแลระบบส่วนกลาง");
     return {accounts:[] as AccountSummary[],projects:await store.list<OpsProject>("projects",undefined,500)};

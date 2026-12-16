@@ -6,7 +6,7 @@ import { LMS_PROJECT, lmsPrincipal } from "./lms-principal";
 import { lmsMode,lmsProjectCatalogEnabled } from "./lms-mode";
 import { LMS_PROJECT_ACTIVE,parseLmsProjects,projectDisplays,type LinkedLmsProject } from "./lms-project-catalog";
 
-import { LMS_WORKSPACE_PREFIX,isWorkspaceToken,readWorkspaceAccess } from "./lms-workspace";
+import { LMS_WORKSPACE_PREFIX,isWorkspaceToken,readWorkspaceAccess,parallelLmsEnabled,workspaceLoginEnabled } from "./lms-workspace";
 import { readLmsPilot } from "./lms-pilot";
 
 const SESSION_BUCKET = "lmsIdentitySessions";
@@ -19,14 +19,14 @@ const hash = (v:string) => createHash("sha256").update(v).digest("hex");
 
 type Link = { lmsId:string; siteTalentId:string };
 type Session = { uid:string; idToken:string; expiresAt:number; activityId:string; lastActivityAt:number; lastWriteAt:number; workspaceBinding?:string };
-type Scope = { uid:string; aud:string; iss:string; exp:number; name:string; username:string; roleId:string; projectLocationIds:string[] };
+type Scope = { uid:string; aud:string; iss:string; exp:number; name:string; username:string; roleId:string; projectLocationIds:string[]; canManageSiteTalentAccounts?:boolean };
 type Store = ReturnType<typeof opsStore>;
 const userError = () => new OpsError(401,"ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่มีสิทธิ์ใน SiteTalent");
 const unavailable = () => new OpsError(503,"ยังเชื่อมระบบ LMS ไม่ได้ กรุณาติดต่อผู้ดูแล");
 
 type Access = "global" | "pilot" | "workspace";
 function endpoint(access:Access="global") {
-  if (!(access==="global"?lmsMode():access==="pilot"?readLmsPilot():readWorkspaceAccess())) throw unavailable();
+  if (!(access==="global"?lmsMode():access==="pilot"?readLmsPilot():workspaceLoginEnabled())) throw unavailable();
   const local = isOpsMemoryMode();
   const origin = process.env.SITETALENT_LMS_ORIGIN || PRODUCTION;
   if ((!local && origin !== PRODUCTION) || (local && !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{1,4}$/.test(origin))) throw unavailable();
@@ -72,8 +72,9 @@ async function scope(idToken:string,access:Access="global"): Promise<Scope> {
       raw.exp*1000<=Date.now() || typeof raw.username!=="string" || typeof raw.name!=="string") throw userError();
   return raw;
 }
-async function actorFor(idToken:string, store:Store, expectedUid?:string) {
-  const info=await scope(idToken);
+async function actorFor(idToken:string, store:Store, expectedUid?:string, parallel=false) {
+  const access=parallel?"workspace":"global";
+  const info=await scope(idToken,access);
   if (expectedUid && info.uid!==expectedUid) throw userError();
   const mapped=links();
   const principal=await lmsPrincipal(idToken,{
@@ -84,13 +85,13 @@ async function actorFor(idToken:string, store:Store, expectedUid?:string) {
     throw userError();
   const active = await Promise.all(principal.projectIds.map(id=>store.get<OpsProject>("projects",id)));
   let catalog:LinkedLmsProject[] | undefined;
-  if (lmsProjectCatalogEnabled()) {
+  if (parallel || lmsProjectCatalogEnabled()) {
     const allowed = new Set(principal.projectIds);
     const projectLinks = mapped.filter(link=>allowed.has(link.siteTalentId));
     catalog = [];
     for (let offset=0;offset<projectLinks.length;offset+=100) {
       const chunk=projectLinks.slice(offset,offset+100);
-      const result=(await json(endpoint()+"/api/auth/sitetalent/projects/query",post({ids:chunk.map(l=>l.lmsId)},idToken))).data;
+      const result=(await json(endpoint(access)+"/api/auth/sitetalent/projects/query",post({ids:chunk.map(l=>l.lmsId)},idToken))).data;
       const parsed=parseLmsProjects(result?.projects,chunk);
       if(!parsed)throw unavailable();
       catalog.push(...parsed);
@@ -99,7 +100,7 @@ async function actorFor(idToken:string, store:Store, expectedUid?:string) {
   const liveActive=catalog&&new Set(catalog.filter(p=>p.status===LMS_PROJECT_ACTIVE).map(p=>p.siteTalentId));
   const projectIds = active.filter(p=>p?.active&&(!liveActive||liveActive.has(p.id))).map(p=>p!.id);
   const orgAdmin=principal.role==="GOD"||principal.role==="MD";
-  if (!orgAdmin && !projectIds.length) throw userError();
+  if ((!orgAdmin || parallel) && !projectIds.length) throw userError();
   const actor: OpsActor = { id:`lms_${principal.uid}`, email:"", displayName:info.name||info.username||"บัญชี LMS",
     role:orgAdmin?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds, projectScope:"LMS_MAPPED" };
   return {actor, info, catalog};
@@ -147,7 +148,21 @@ async function workspaceActor(idToken:string,store:Store,access:NonNullable<Retu
     role:"SITE_ADMIN",projectIds:[project.id],projectScope:"LMS_MAPPED",lmsWorkspacePilot:true};
   return {actor,info,projectDisplays:projectDisplays(links)};
 }
+const parallelBinding=()=>parallelLmsEnabled()&&hash("parallel|"+JSON.stringify(links()));
 export async function signInLmsWorkspace(username:string,password:string,store=opsStore()) {
+  const binding=parallelBinding();
+  if (binding) {
+    const {idToken,uid}=await authenticateLms(username,password,"workspace");
+    const {actor,info}=await actorFor(idToken,store,uid,true);
+    if (parallelBinding()!==binding) throw userError();
+    const key=randomBytes(32).toString("base64url"),now=Date.now();
+    const expiresAt=Math.min(info.exp*1000,now+LMS_SESSION_SECONDS*1000);
+    if (expiresAt<=now) throw userError();
+    await store.run(async tx=>{tx.set<Session>(SESSION_BUCKET,hash(key),{
+      uid,idToken,expiresAt,workspaceBinding:binding,activityId:randomBytes(16).toString("hex"),lastActivityAt:now,lastWriteAt:now,
+    });});
+    return {token:LMS_WORKSPACE_PREFIX+key,actor};
+  }
   const access=readWorkspaceAccess();
   if (!access || username.trim().toLowerCase()!==access.username) throw userError();
   const {idToken,uid}=await authenticateLms(access.username,password,"workspace");
@@ -182,21 +197,30 @@ async function load(token:string, store:Store, now:number) {
 }
 export async function getLmsSession(token:string,store=opsStore()) {
   const workspace=isWorkspaceToken(token);
-  const access=workspace?readWorkspaceAccess():null;
-  if (workspace?!access:!lmsMode()) return null;
+  if (workspace?!workspaceLoginEnabled():!lmsMode()) return null;
   try {
+    const access=workspace?readWorkspaceAccess():null;
     const valid=await load(token,store,Date.now());
     if (!valid) return null;
+    if (workspace && parallelLmsEnabled()) {
+      const binding=parallelBinding();
+      if (!binding || valid.s.workspaceBinding!==binding) return null;
+      const {actor,info,catalog}=await actorFor(valid.s.idToken,store,valid.s.uid,true);
+      const checked=idle(valid.s,Date.now());
+      if (!checked || parallelBinding()!==binding) return null;
+      return {actor,idle:checked,canIssueLmsInvites:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,canManageLmsAccounts:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,projectDisplays:catalog&&projectDisplays(catalog),
+        lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined};
+    }
     if (access) {
       if (valid.s.uid!==access.uid || valid.s.workspaceBinding!==hash(access.binding)) return null;
       const {actor,projectDisplays}=await workspaceActor(valid.s.idToken,store,access);
       const checked=idle(valid.s,Date.now());
-      return checked?{actor,idle:checked,canIssueLmsInvites:false,projectDisplays}:null;
+      return checked?{actor,idle:checked,canIssueLmsInvites:false,canManageLmsAccounts:false,lmsCatalog:undefined,projectDisplays}:null;
     }
-    if (valid.s.workspaceBinding) return null;
+    if (workspace || valid.s.workspaceBinding) return null;
     const {actor,info,catalog}=await actorFor(valid.s.idToken,store,valid.s.uid);
     const checked=idle(valid.s,Date.now());
-    return checked?{actor,idle:checked,canIssueLmsInvites:info.roleId==="GOD",projectDisplays:catalog&&projectDisplays(catalog),lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined}:null;
+    return checked?{actor,idle:checked,canIssueLmsInvites:actor.role==="ORG_ADMIN"&&(info.roleId==="GOD"||info.canManageSiteTalentAccounts===true),canManageLmsAccounts:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,projectDisplays:catalog&&projectDisplays(catalog),lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined}:null;
   } catch { return null; }
 }
 export async function recordLmsActivity(token:string,ageMs:number,store=opsStore()) {
@@ -220,14 +244,14 @@ export async function revokeLmsSession(token:string,store=opsStore()) {
   if (opaque.test(sessionKey(token))) await store.run(async tx=>{tx.delete(SESSION_BUCKET,hash(sessionKey(token)));});
 }
 
-export async function readLmsOptions() {
+export async function readLmsOptions(parallel=false) {
   try {
-    const data=(await json(endpoint()+"/api/auth/login-options")).data;
+    const data=(await json(endpoint(parallel?"workspace":"global")+"/api/auth/login-options")).data;
     return {emailEnabled:data?.emailEnabled===true, registration:data?.siteTalentRegistration===true};
   } catch { return {emailEnabled:false,registration:false}; }
 }
 export async function registerInLms(input:{code:string; username:string; email:string; password:string; name:string}) {
-  const response=await json(endpoint()+"/api/auth/sitetalent/enroll",post(input),()=>
+  const response=await json(endpoint(parallelLmsEnabled()?"workspace":"global")+"/api/auth/sitetalent/enroll",post(input),()=>
     new OpsError(400,"ข้อมูลลงทะเบียนหรือรหัสเชิญไม่ถูกต้อง กรุณาตรวจสอบหรือติดต่อผู้ดูแล LMS"));
   if (response.data?.registered!==true) throw unavailable();
 }
@@ -236,12 +260,28 @@ export async function makeLmsInvitation(token:string, input:Record<string,unknow
   const allowed=await getLmsSession(token,store);
   if (!initial || allowed?.canIssueLmsInvites!==true) throw new OpsError(403,"สำหรับผู้ดูแล LMS ที่ได้รับอนุญาตเท่านั้น");
   if (input.mode==="create") {
-    const mapped=new Set(links().map(x=>x.lmsId));
-    if (!Array.isArray(input.projectLocationIds) || input.projectLocationIds.some(id=>!mapped.has(id)))
+    const mapped=new Set(allowed.lmsCatalog?.filter(p=>p.status===LMS_PROJECT_ACTIVE&&allowed.actor.projectIds.includes(p.siteTalentId)).map(x=>x.id)??[]);
+    if (!Array.isArray(input.projectLocationIds) || !input.projectLocationIds.length || input.projectLocationIds.some(id=>!mapped.has(id)))
       throw new OpsError(400,"กรุณาระบุรหัสโครงการ LMS ที่เชื่อมไว้แล้ว");
   }
-  const data=(await json(endpoint()+"/api/auth/sitetalent/invitations",post(input,initial.s.idToken),()=>
+  if (isWorkspaceToken(token)&&input.mode!=="create") throw new OpsError(403,"ออกคำเชิญสำหรับบัญชีใหม่เท่านั้น");
+  const data=(await json(endpoint(isWorkspaceToken(token)?"workspace":"global")+"/api/auth/sitetalent/invitations",post(input,initial.s.idToken),()=>
     new OpsError(400,"ออกคำเชิญไม่ได้ กรุณาตรวจสิทธิ์และข้อมูล LMS"))).data;
   if (!data || !opaque.test(data.code) || !Number.isSafeInteger(data.expiresAt)) throw unavailable();
   return {code:data.code as string,expiresAt:data.expiresAt as number};
+}
+
+export async function grantLmsAccountProjects(token:string,uid:string,projectLocationIds:string[],store=opsStore()) {
+  const initial=await load(token,store,Date.now());
+  const session=await getLmsSession(token,store);
+  if (!initial || !session?.canManageLmsAccounts || session.actor.role!=="ORG_ADMIN")
+    throw new OpsError(403,"สำหรับผู้ดูแลระบบ SiteTalent ที่ได้รับอนุญาตเท่านั้น");
+  const permitted=new Set(session.lmsCatalog?.filter(p=>p.status===LMS_PROJECT_ACTIVE&&session.actor.projectIds.includes(p.siteTalentId)).map(p=>p.id)??[]);
+  if (!boundedId.test(uid) || !projectLocationIds.length || projectLocationIds.length>100 ||
+      new Set(projectLocationIds).size!==projectLocationIds.length || projectLocationIds.some(id=>!permitted.has(id)))
+    throw new OpsError(400,"กรุณาตรวจรหัสบัญชี LMS และเลือกโครงการที่เปิดใช้งาน");
+  const access=isWorkspaceToken(token)?"workspace":"global";
+  const result=(await json(endpoint(access)+"/api/auth/sitetalent/project-grants",post({uid,projectLocationIds},initial.s.idToken),()=>
+    new OpsError(400,"เพิ่มสิทธิ์ไม่ได้ กรุณาตรวจสอบรหัสบัญชีและโครงการใน LMS"))).data;
+  if (result?.granted!==true) throw unavailable();
 }

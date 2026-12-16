@@ -1,4 +1,5 @@
 import { lmsMode,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
+import { LMS_PROJECT_ACTIVE } from "@/lib/identity/lms-project-catalog";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import { redirect } from "next/navigation";
 import { currentSession } from "@/lib/identity/session";
@@ -30,24 +31,32 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   const [status,{accounts,projects:localProjects}]=await Promise.all([searchParams,adminOverview(user)]);
   const projects=overlayProjectLabels(localProjects,session.projectDisplays).filter(p=>user.projectScope!=="LMS_MAPPED" || canAccessProject(user,p.id));
   const linked=new Map((session.lmsCatalog??[]).map(p=>[p.siteTalentId,p]));
-  const lms=lmsMode();
-  const registration=lms&&session.canIssueLmsInvites&&(await readLmsOptions()).registration;
+  const lms=lmsMode()||user.projectScope==="LMS_MAPPED";
+  const registration=lms&&session.canIssueLmsInvites&&(await readLmsOptions(!lmsMode())).registration;
   const active=projects.filter((p)=>p.active);
+  const assignable=[...linked.values()].filter(p=>p.status===LMS_PROJECT_ACTIVE&&active.some(s=>s.id===p.siteTalentId));
+  const projectCheckboxes=()=> <fieldset className="rounded-xl border border-slate-200 px-3"><legend className="px-1 text-sm font-medium">โครงการที่เพิ่มให้บัญชี</legend>{assignable.map(p=><label key={p.id} className="flex min-h-11 items-center gap-2 text-sm"><input name="projectLocationIds" type="checkbox" value={p.id}/>{p.projectName}</label>)}</fieldset>;
   return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle={lms?"บัญชีใช้ LMS และงานทะเบียนโครงการใช้สิทธิ์ตามบทบาทใน LMS":"อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้"} wide>
     <Feedback error={status.error} notice={status.notice}/>
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <section className="space-y-3" aria-labelledby="users-heading">
         <h2 className="text-lg font-semibold" id="users-heading">บัญชีผู้ใช้งาน</h2>
         {lms&&<p className="text-sm">บัญชีและสิทธิ์อ้างอิงจาก LMS ไม่มีบัญชี SiteTalent แยก</p>}
-        {registration&&<form action="/api/identity/lms-invite" method="post" className={formClass}>
+        {session.canManageLmsAccounts&&assignable.length>0&&<form action="/api/identity/lms-project-grant" method="post" className={formClass}>
+          <h3 className="font-semibold">เพิ่มโครงการให้บัญชี LMS เดิม</h3>
+          <Field label="รหัส UID ของบัญชี LMS"><input className={inputClass} name="uid" maxLength={128} required/></Field>
+          {projectCheckboxes()}
+          <p className="text-sm text-slate-600">ไม่เปลี่ยนบทบาทหรือสิทธิ์โครงการเดิม</p>
+          <button type="submit" className={buttonClass}>เพิ่มสิทธิ์โครงการ</button>
+        </form>}
+        {registration&&assignable.length>0&&<form action="/api/identity/lms-invite" method="post" className={formClass}>
           <h3 className="font-semibold">ออกรหัสเชิญ LMS</h3>
-          <Field label="ประเภท"><select name="mode" className={inputClass}><option value="create">ลงทะเบียนบัญชีใหม่</option><option value="link">เพิ่มอีเมลในบัญชีเดิม</option></select></Field>
+          <input type="hidden" name="mode" value="create"/>
           <Field label="Email ของผู้รับ"><input className={inputClass} name="email" type="email" maxLength={254} required/></Field>
           <Field label="รหัสพนักงาน (บัญชีใหม่)"><input className={inputClass} name="employeeId" maxLength={20}/></Field>
-          <Field label="รหัส UID ของบัญชี LMS (บัญชีเดิม)"><input className={inputClass} name="uid" maxLength={128}/></Field>
           <Field label="แผนก (บัญชีใหม่)"><select className={inputClass} name="department">{["PD01","PD02","PD03","PD04","PD05","HO","WH"].map(d=><option key={d}>{d}</option>)}</select></Field>
           <Field label="สิทธิ์ (บัญชีใหม่)"><select className={inputClass} name="roleId"><option value="FM">ผู้เสนอประเมิน (FM)</option><option value="AM">ผู้ดูแลไซต์ (AM)</option></select></Field>
-          <Field label="รหัสโครงการจาก LMS คั่นด้วยจุลภาค (บัญชีใหม่)"><input className={inputClass} name="projectLocationIds" maxLength={3500}/></Field>
+          {projectCheckboxes()}
           <label className="flex items-start gap-2 text-sm"><input name="verified" type="checkbox" value="yes" required/>ยืนยันว่าได้ตรวจสอบเจ้าของอีเมลและสิทธิ์แล้ว จะส่งรหัสให้เจ้าของบัญชีในช่องทางส่วนตัว</label>
           <button type="submit" className={buttonClass}>ออกรหัสเชิญใช้ครั้งเดียว</button>
         </form>}
@@ -67,7 +76,7 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
       </section>
       <section className="space-y-3" aria-labelledby="projects-heading">
         <h2 className="text-lg font-semibold" id="projects-heading">โครงการก่อสร้าง</h2>
-        {lms ? lmsProjectCatalogEnabled() ? <>
+        {lms ? (lmsProjectCatalogEnabled() || session.lmsCatalog!==undefined) ? <>
           <div className={formClass}>
             <p className="text-sm text-slate-700">สร้างและแก้ทะเบียนในฟอร์ม LMS ตัวจริง ข้อมูลบันทึกใน LMS แห่งเดียว</p>
             <div className="flex flex-wrap items-center gap-3">

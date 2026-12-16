@@ -324,7 +324,7 @@ function writePendingTransfer(tx: Tx, actor: OpsActor, workers: Worker[], transf
 
 export async function createTransfer(actor: OpsActor, req: WorkerRef & { destinationProjectId: string; reason: string }, db = opsStore()) {
   const destination = safeId(req.destinationProjectId);
-  if (actor.lmsWorkspacePilot || (actor.role === "ORG_ADMIN" && actor.projectScope === "LMS_MAPPED")) assertProjectAccess(actor, destination);
+  if (actor.projectScope === "LMS_MAPPED") assertProjectAccess(actor, destination);
   const reason = text(req.reason, "เหตุผลการโอนย้าย", 300);
   return db.run(async (tx) => {
     const w = await readWorker(tx, actor, req);
@@ -348,7 +348,7 @@ export async function createTransfer(actor: OpsActor, req: WorkerRef & { destina
 export async function createTransferGroup(actor: OpsActor, req: CreateTransferGroupRequest, db = opsStore()) {
   const source = safeId(req.sourceProjectId), destination = safeId(req.destinationProjectId);
   assertProjectAccess(actor, source);
-  if (actor.lmsWorkspacePilot || (actor.role === "ORG_ADMIN" && actor.projectScope === "LMS_MAPPED")) assertProjectAccess(actor, destination);
+  if (actor.projectScope === "LMS_MAPPED") assertProjectAccess(actor, destination);
   if (source === destination) fail(400, "เลือกโครงการปลายทางต่างจากต้นทาง");
   const reason = text(req.reason, "เหตุผลการโอนย้าย", 300);
   if (!Array.isArray(req.workers) || req.workers.length < 2 || req.workers.length > MAX_TRANSFER_GROUP_SIZE) {

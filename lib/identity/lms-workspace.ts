@@ -16,3 +16,8 @@ export function readWorkspaceAccess(now=Date.now()) {
   return {uid,username,lmsId,siteTalentId,expires,binding:raw};
 }
 export const isWorkspaceToken=(token:string)=>/^lw1_[A-Za-z0-9_-]{43}$/.test(token);
+
+export function parallelLmsEnabled() {
+  return localIdentityEnabled() && process.env.SITETALENT_LMS_PARALLEL_ENABLED==="true";
+}
+export const workspaceLoginEnabled=()=>parallelLmsEnabled()||!!readWorkspaceAccess();
