@@ -135,7 +135,8 @@ export default function SearchWorkers({projects,close,select,initialQuery=""}:{
     if(value===employer&&exact===exactEmployer)return;
     invalidate();setFilters(old=>({...old,employer:value,exactEmployer:exact}));
   }
-  const employerOptions=employers.filter(name=>fold(name).includes(fold(employer))).slice(0,12)
+  const employerNeedle=fold(employer);
+  const employerOptions=employers.filter(name=>fold(name).includes(employerNeedle))
     .map(name=>({key:name,label:name,choose:()=>setEmployer(name,true)}));
   const workerOptions=(result?.workers??[]).slice(0,8).map(w=>({
     key:w.kind+":"+w.workerId,label:w.workerName,
