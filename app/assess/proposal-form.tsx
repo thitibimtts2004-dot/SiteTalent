@@ -107,8 +107,9 @@ export default function ProposalForm({codeOnly,managed,assessorOnly,projects}:{c
     finally{setBusy(false);}
   }
   const inputStage=!pickedWorker&&!result;
+  const canBrowse=codeOnly&&managed&&projects.length>0;
   return <main className={"flex min-h-[100svh] w-full justify-center bg-[#f2f0f8] px-3 py-6 sm:px-8 sm:py-10 "+(inputStage?"items-start sm:items-center":"items-start")}>
-    {searchOpen&&managed&&codeOnly&&<SearchWorkers projects={projects} close={()=>setSearchOpen(false)} select={worker=>{
+    {searchOpen&&managed&&codeOnly&&<SearchWorkers projects={projects} initialQuery={credential.code} close={()=>setSearchOpen(false)} select={worker=>{
       setSelectedWorker(worker);setCredential(old=>({...old,code:worker.workerCode}));setSearchOpen(false);
     }}/>}
     <div className={"w-full rounded-3xl border border-violet-100 bg-white shadow-[0_22px_65px_-34px_rgba(44,28,87,0.36)] "+(inputStage?"max-w-5xl overflow-hidden lg:grid lg:min-h-[552px] lg:grid-cols-[minmax(0,0.93fr)_minmax(0,1.07fr)]":"max-w-6xl")}>
@@ -206,8 +207,8 @@ export default function ProposalForm({codeOnly,managed,assessorOnly,projects}:{c
           <div>
             <label htmlFor="assess-subject-code" className="block text-sm font-medium">{codeOnly?"รหัสแรงงานที่ถูกประเมิน":"รหัสแรงงาน"}</label>
             <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
-              <input id="assess-subject-code" ref={start} className={field+" sm:flex-1"} value={credential.code} onChange={e=>{setSelectedWorker(null);setCredential({...credential,code:e.target.value});}} required maxLength={64} autoComplete="off" autoCapitalize="characters" spellCheck={false}/>
-              {codeOnly&&managed&&projects.length>0&&<button type="button" className={subtle+" shrink-0"} onClick={()=>setSearchOpen(true)} disabled={busy}>ค้นหาแรงงาน</button>}
+              <input id="assess-subject-code" ref={start} className={field+" sm:flex-1"} value={credential.code} onChange={e=>{setSelectedWorker(null);setCredential({...credential,code:e.target.value});}} onDoubleClick={canBrowse&&!busy?()=>setSearchOpen(true):undefined} onKeyDown={e=>{if(canBrowse&&!busy&&e.key==="ArrowDown"){e.preventDefault();setSearchOpen(true);}}} required maxLength={64} autoComplete="off" autoCapitalize="characters" spellCheck={false}/>
+              {canBrowse&&<button type="button" className={subtle+" shrink-0"} onClick={()=>setSearchOpen(true)} disabled={busy}>ค้นหาแรงงาน</button>}
             </div>
           </div>
           {codeOnly&&!managed&&<div className="rounded-xl border border-violet-200 bg-violet-50 p-3">

@@ -1,6 +1,6 @@
-export async function assessmentRequest<T>(action: string, data?: FormData | object): Promise<T> {
+export async function assessmentRequest<T>(action: string, data?: FormData | object, signal?: AbortSignal): Promise<T> {
   const res=await fetch("/api/assessment/"+action,{
-    cache:"no-store",
+    cache:"no-store", signal,
     ...(data ? {method:"POST",...(data instanceof FormData
       ? {body:data} : {headers:{"Content-Type":"application/json"},body:JSON.stringify(data)})} : {}),
   });

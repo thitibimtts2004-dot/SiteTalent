@@ -153,7 +153,7 @@ export async function POST(req: Request,ctx: Ctx) {
       const actor=await admin(true);
       budget(req);
       const b=await json(req);
-      return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),kind:b.kind===undefined?undefined:kind(b.kind)}));
+      return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),exactEmployer:b.exactEmployer===true,kind:b.kind===undefined?undefined:kind(b.kind)}));
     }
     if (action==="pick-by-code" || action==="submit-by-code") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);

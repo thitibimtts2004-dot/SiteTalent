@@ -210,6 +210,12 @@ test("operator search only in permitted site; targeted duplicate and guest categ
   assert.deepEqual(byType.workers.map(item=>item.kind),["COMPANY"]);
   assert.ok(!byType.employers.includes("QA Employer"));
   assert.equal((await searchManagedWorkers(a,{projectId:"A",query:"alpha",kind:"CONTRACTOR",employer:"qa employ"},db)).workers[0]?.workerId,local.id);
+  const similar=await createWorker(a,{code:"QA-MATCH-2",name:"Synthetic Alpha",position:"QA",kind:"CONTRACTOR",contractor:"QA Employer East",projectId:"A"},db);
+  const broad=await searchManagedWorkers(a,{projectId:"A",query:"alpha",employer:"QA Employer"},db);
+  assert.deepEqual(new Set(broad.workers.map(item=>item.workerId)),new Set([local.id,similar.id]));
+  const exact=await searchManagedWorkers(a,{projectId:"A",query:"alpha",employer:"qa employer",exactEmployer:true},db);
+  assert.deepEqual(exact.workers.map(item=>item.workerId),[local.id]);
+  assert.ok(exact.employers.includes("QA Employer East"));
   const selected={kind:"COMPANY" as const,workerId:w.id,projectId:"A"};
   const change={proposerEmployeeCode:"EMP-REF",skills:{s01:1}};
   await assert.rejects(submitByCode(w.code,change,null,db,selected),status(401));
