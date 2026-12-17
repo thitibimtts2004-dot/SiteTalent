@@ -144,7 +144,7 @@ export async function previewManagedCode(actor: OpsActor, code: string, db = ops
 }
 /** Filter the whole authorized active-project slice, never the public intake.
  * Only the result count is capped; an injected store stays isolated in tests. */
-export async function searchManagedWorkers(actor: OpsActor, input:{projectId:string;query:string;employer?:string;kind?:WorkerKind}, db?:OpsStore): Promise<ManagedWorkerSearch> {
+export async function searchManagedWorkers(actor: OpsActor, input:{projectId:string;query:string;employer?:string;exactEmployer?:boolean;kind?:WorkerKind}, db?:OpsStore): Promise<ManagedWorkerSearch> {
   const projectId=safeId(input.projectId);
   assertProjectAccess(actor,projectId);
   const query=input.query.normalize("NFKC").trim().toLocaleLowerCase("th");
@@ -163,8 +163,11 @@ export async function searchManagedWorkers(actor: OpsActor, input:{projectId:str
   const candidates=lists.flat().filter(w=>current(w)&&w.projectId===projectId);
   const clean=(s:string)=>s.normalize("NFKC").toLocaleLowerCase("th");
   const employers=[...new Set(candidates.flatMap(w=>workerCompanyName(w)??[]))].sort((a,b)=>a.localeCompare(b,"th"));
-  const filtered=candidates.filter(w=>(!employer||clean(workerCompanyName(w)??"").includes(employer)) &&
-    (!query||clean(w.code).includes(query)||clean(w.name).includes(query)));
+  const filtered=candidates.filter(w=>{
+    const company=clean(workerCompanyName(w)??"");
+    return (!employer||(input.exactEmployer?company===employer:company.includes(employer))) &&
+    (!query||clean(w.code).includes(query)||clean(w.name).includes(query));
+  });
   filtered.sort((a,b)=>Number(clean(b.code)===query)-Number(clean(a.code)===query)||a.name.localeCompare(b.name,"th")||a.code.localeCompare(b.code));
   return {workers:filtered.slice(0,30).map(w=>workerChoice(w,project)),employers,truncated:filtered.length>30};
 }

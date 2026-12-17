@@ -8,6 +8,7 @@ import { createWorker } from "@/lib/workforce/service";
 import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
 import { MAX_PORTRAIT_UPLOAD, MAX_PORTRAIT_BATCH_BYTES, MAX_PROPOSAL_PHOTOS, type AssessCredential, type ProposalType } from "@/lib/assessment/contracts";
 import { sanitizePortrait } from "@/lib/assessment/portrait";
+import { createAssessmentRequestBudget } from "@/lib/assessment/request-budget";
 import {
   decideProposal, issueAccess, listPending, previewGuest, previewManagedCode, proposeAdminPhoto, readApprovedGallery, readPortrait, readProposedPortrait,
   revokeAccess, searchManagedWorkers, submitByCode, submitGuest,
@@ -78,20 +79,11 @@ async function form(req: Request) {
   try { return await limited(req,MAX_PORTRAIT_BATCH_BYTES+16_384).formData(); }
   catch(e) { if(e instanceof OpsError) throw e; throw new OpsError(400,"ไม่สามารถอ่านไฟล์ได้"); }
 }
-// Cheap limits per process. The capability above, not the untrusted proxy key, controls access.
-// A finite global budget also applies if an address changes or is missing.
-const attempts = new Map<string,number>();
-let windowStarted = 0;
-let total = 0;
+const takeBudget=createAssessmentRequestBudget();
 let activeDecodes = 0;
 function raiseLimit() { throw new OpsError(429,"มีคำขอจำนวนมาก กรุณารอสักครู่แล้วลองใหม่"); }
-function budget(req: Request) {
-  const now=Date.now();
-  if (now - windowStarted >= 60_000) {windowStarted=now;total=0;attempts.clear();}
-  const hint=(req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim()??"unknown").slice(0,64);
-  const count=attempts.get(hint)??0;
-  if (++total>120 || count>=30) raiseLimit();
-  attempts.set(hint,count+1);
+function budget(req: Request, isSearch=false) {
+  if(!takeBudget(req,isSearch))raiseLimit();
 }
 async function cleanFile(value: FormDataEntryValue | null) {
   if (value === null || (value instanceof File && !value.size && !value.name)) return undefined;
@@ -151,9 +143,9 @@ export async function POST(req: Request,ctx: Ctx) {
     if (action==="search-workers") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
       const actor=await admin(true);
-      budget(req);
+      budget(req,true);
       const b=await json(req);
-      return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),kind:b.kind===undefined?undefined:kind(b.kind)}));
+      return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),exactEmployer:b.exactEmployer===true,kind:b.kind===undefined?undefined:kind(b.kind)}));
     }
     if (action==="pick-by-code" || action==="submit-by-code") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
