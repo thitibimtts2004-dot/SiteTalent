@@ -20,4 +20,5 @@ export const isWorkspaceToken=(token:string)=>/^lw1_[A-Za-z0-9_-]{43}$/.test(tok
 export function parallelLmsEnabled() {
   return localIdentityEnabled() && process.env.SITETALENT_LMS_PARALLEL_ENABLED==="true";
 }
+export const lmsMasterCatalogEnabled=()=>process.env.SITETALENT_LMS_MASTER_CATALOG_ENABLED==="true";
 export const workspaceLoginEnabled=()=>parallelLmsEnabled()||!!readWorkspaceAccess();

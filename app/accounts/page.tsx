@@ -1,4 +1,5 @@
 import { lmsMode,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
+import { lmsMasterCatalogEnabled } from "@/lib/identity/lms-workspace";
 import { LMS_PROJECT_ACTIVE } from "@/lib/identity/lms-project-catalog";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import { redirect } from "next/navigation";
@@ -32,11 +33,11 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   const projects=overlayProjectLabels(localProjects,session.projectDisplays).filter(p=>user.projectScope!=="LMS_MAPPED" || canAccessProject(user,p.id));
   const linked=new Map((session.lmsCatalog??[]).map(p=>[p.siteTalentId,p]));
   const lms=lmsMode()||user.projectScope==="LMS_MAPPED";
-  const master=lmsMode()&&process.env.SITETALENT_LMS_MASTER_CATALOG_ENABLED==="true";
+  const master=lmsMasterCatalogEnabled();
   const directory=master?(session.lmsCatalog??[]).map(p=>({id:p.siteTalentId,name:p.projectName})):projects;
   const registration=lms&&session.canIssueLmsInvites&&(await readLmsOptions(!lmsMode())).registration;
   const active=projects.filter((p)=>p.active);
-  const assignable=[...linked.values()].filter(p=>p.status===LMS_PROJECT_ACTIVE&&active.some(s=>s.id===p.siteTalentId));
+  const assignable=[...linked.values()].filter(p=>(!master||session.accountAdminProjectIds?.includes(p.id))&&p.status===LMS_PROJECT_ACTIVE&&active.some(s=>s.id===p.siteTalentId));
   const projectCheckboxes=()=> <fieldset className="rounded-xl border border-slate-200 px-3"><legend className="px-1 text-sm font-medium">โครงการที่เพิ่มให้บัญชี</legend>{assignable.map(p=><label key={p.id} className="flex min-h-11 items-center gap-2 text-sm"><input name="projectLocationIds" type="checkbox" value={p.id}/>{p.projectName}</label>)}</fieldset>;
   return <WorkspaceShell actor={user} idle={idle}><IdentityShell embedded title="จัดการบัญชีและโครงการ" subtitle={lms?"บัญชีใช้ LMS และงานทะเบียนโครงการใช้สิทธิ์ตามบทบาทใน LMS":"อนุมัติบัญชีผู้ดูแลไซต์และกำหนดโครงการที่แต่ละบัญชีเข้าใช้ได้"} wide>
     <Feedback error={status.error} notice={status.notice}/>
