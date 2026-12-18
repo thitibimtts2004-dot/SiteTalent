@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { currentActor } from "@/lib/identity/session";
+import { cookies } from "next/headers";
+import { requestLmsCompanyPhotos } from "@/lib/identity/lms-session";
+import { currentActor, SESSION_COOKIE } from "@/lib/identity/session";
 import type { WorkerKind } from "@/lib/workforce/types";
 import { OpsError, assertProjectAccess } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
@@ -111,10 +113,47 @@ function parsedScores(form: FormData) {
   catch { throw new OpsError(400,"คะแนนไม่ถูกต้อง"); }
 }
 
+async function companyToken() {
+  const token=(await cookies()).get(SESSION_COOKIE)?.value;
+  if (!token) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
+  return token;
+}
+async function companyRead(action:string,q:URLSearchParams,req:Request) {
+  const op=action.slice(8);
+  if (!["details","cover","photo","pending-photo"].includes(op)) throw new OpsError(404,"ไม่พบคำสั่ง");
+  if (op!=="cover"&&op!=="photo") budget(req);
+  const fields=op==="photo"?{photoId:str(q.get("photoId"),128)}:op==="pending-photo"?
+    {requestId:str(q.get("requestId"),60),index:/^[012]$/.test(q.get("index")??"")?Number(q.get("index")):-1}:{};
+  const upstream=await requestLmsCompanyPhotos(await companyToken(),str(q.get("projectId"),128),str(q.get("workerId"),128),op,fields);
+  if (op==="details") return out((await upstream.json()).data);
+  if (upstream.headers.get("content-type")?.split(";")[0]!=="image/jpeg") throw new OpsError(503,"เปิดรูปไม่ได้");
+  const bytes=Buffer.from(await upstream.arrayBuffer());
+  if (!bytes.length||bytes.length>128*1024) throw new OpsError(503,"เปิดรูปไม่ได้");
+  return photo(bytes);
+}
+async function companyWrite(action:string,req:Request) {
+  budget(req);
+  const token=await companyToken();
+  const op=action.slice(8);
+  if (op==="upload") {
+    const f=await form(req);
+    const projectId=str(f.get("projectId"),128), workerId=str(f.get("workerId"),128);
+    const photos=(await cleanBatch(f)).map(jpeg=>jpeg.toString("base64"));
+    if (!photos.length) throw new OpsError(400,"กรุณาเลือกรูป");
+    return out((await (await requestLmsCompanyPhotos(token,projectId,workerId,op,{photos})).json()).data);
+  }
+  if (op==="decide") {
+    const b=await json(req);
+    const fields={requestId:str(b.requestId,60),decision:b.decision,keepPhotoIds:b.keepPhotoIds,coverPhotoId:b.coverPhotoId};
+    return out((await (await requestLmsCompanyPhotos(token,str(b.projectId,128),str(b.workerId,128),op,fields)).json()).data);
+  }
+  throw new OpsError(404,"ไม่พบคำสั่ง");
+}
 export async function GET(req: Request,ctx: Ctx) {
   if (!assessmentEnabled()) return out({error:"ยังไม่เปิดรับข้อเสนอประเมิน"},404);
   try {
     const {action}=await ctx.params, q=new URL(req.url).searchParams;
+    if (action.startsWith("company-")) return await companyRead(action,q,req);
     const who=await admin(action==="portrait");
     if (action==="queue") return out(await listPending(who,str(q.get("projectId"),128),str(q.get("type"),12) as ProposalType));
     if (action==="gallery" || action==="portrait") {
@@ -136,6 +175,7 @@ export async function POST(req: Request,ctx: Ctx) {
   try {
     origin(req);
     const {action}=await ctx.params;
+    if (action.startsWith("company-")) return await companyWrite(action,req);
     if (action==="preview") {
       budget(req);
       return out(await previewGuest(credential(await json(req))));

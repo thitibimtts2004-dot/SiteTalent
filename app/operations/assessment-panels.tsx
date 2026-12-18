@@ -124,7 +124,13 @@ export function WorkerAssessmentTools({worker:w,codeOnly}:{worker:Worker;codeOnl
   </div>;
 }
 
-function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APPROVE"|"REJECT")=>void}){
+export type PhotoReviewTransport={
+  gallery:()=>Promise<PortraitGallery>;
+  portrait:(photoId:string)=>string;
+  pending:(index:number)=>string;
+  decide:(data:{decision:"APPROVE"|"REJECT";keepPhotoIds?:string[];coverPhotoId?:string})=>Promise<unknown>;
+};
+export function ReviewCard({entry:p,onDecided,photoTransport}:{entry:Proposal;onDecided:(decision:"APPROVE"|"REJECT")=>void;photoTransport?:PhotoReviewTransport}){
   const [show,setShow]=useState(false);
   const [showOfficial,setShowOfficial]=useState(false);
   const [gallery,setGallery]=useState<PortraitGallery|null>(null);
@@ -140,7 +146,7 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APP
     setBusy(true);setError("");
     try {
       if(!gallery){
-        const old=await assessmentRequest<PortraitGallery>("gallery?"+new URLSearchParams({kind:p.kind,workerId:p.workerId}));
+        const old=await (photoTransport?photoTransport.gallery():assessmentRequest<PortraitGallery>("gallery?"+new URLSearchParams({kind:p.kind,workerId:p.workerId})));
         setGallery(old);
         const all=[...old.ids,...proposedIds];
         setKeep(all.length<=MAX_WORKER_PHOTOS?all:old.ids);
@@ -160,7 +166,8 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APP
   const [busy,setBusy]=useState(false);
   async function decide(decision:"APPROVE"|"REJECT") {
     setBusy(true);setError("");
-    try{await assessmentRequest("decide",{id:p.id,requestId:p.requestId,decision,note,
+    try{if(photoTransport)await photoTransport.decide({decision,...(decision==="APPROVE"?{keepPhotoIds:keep,...(cover?{coverPhotoId:cover}:{})}:{})});
+      else await assessmentRequest("decide",{id:p.id,requestId:p.requestId,decision,note,
       ...(decision==="APPROVE"?(p.type==="SKILLS"?{skills:scores}:{keepPhotoIds:keep,...(cover?{coverPhotoId:cover}:{})}):{})});onDecided(decision);}
     catch(e){setError(report(e));}
     finally{setBusy(false);}
@@ -208,7 +215,7 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APP
         <div className="grid gap-3 sm:grid-cols-2">
           <PhotoPanel title="รูปปัจจุบัน" description="รูปที่คลังเก็บอยู่แล้ว เปิดดูหากต้องการเปรียบเทียบหรือเปลี่ยนรูปหลัก">
             {p.portraitVersion?(showOfficial&&gallery?<div className={"grid gap-2 "+(gallery.ids.length>1?"grid-cols-2":"")}>{gallery.ids.map((id,i)=><div key={id} className="min-w-0 space-y-1 rounded-lg border border-slate-200 p-2">
-              <ImagePreview src={apiImage("portrait",{kind:p.kind,workerId:p.workerId,photoId:id})} label={id===gallery.coverId?"รูปปัจจุบันเพื่อเปรียบเทียบ":`รูปในคลัง ${i+1}`} lazy={i>1} compact={gallery.ids.length>1} />
+              <ImagePreview src={photoTransport?photoTransport.portrait(id):apiImage("portrait",{kind:p.kind,workerId:p.workerId,photoId:id})} label={id===gallery.coverId?"รูปปัจจุบันเพื่อเปรียบเทียบ":`รูปในคลัง ${i+1}`} lazy={i>1} compact={gallery.ids.length>1} />
               <label className="flex min-h-11 items-center gap-2 text-sm">
                 <input type="checkbox" aria-label={`เก็บรูปในคลัง ${i+1}`} checked={keep.includes(id)} disabled={busy||!needsSpace||(!keep.includes(id)&&keep.length>=MAX_WORKER_PHOTOS)} onChange={()=>choose(id)}/>
                 เก็บรูปในคลัง {i+1}{id===gallery.coverId?" (รูปหลักเดิม)":""}
@@ -218,7 +225,7 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APP
           </PhotoPanel>
           <PhotoPanel featured title="รูปที่เสนอใหม่" description="เปิดดูรูปที่เสนอ และเลือกภาพใหม่ที่จะเก็บ">
             {show?<div className={"grid gap-2 "+(proposedIds.length>1?"grid-cols-2":"")}>{proposedIds.map((id,i)=><div key={id} className="min-w-0 space-y-1 rounded-lg border border-violet-200 p-2">
-              <ImagePreview src={apiImage("pending-photo",{id:p.id,requestId:p.requestId,index:String(i)})} label={proposedIds.length===1?"รูปใหม่ที่อยู่ระหว่างตรวจ":`รูปใหม่ที่อยู่ระหว่างตรวจ ${i+1}`}
+              <ImagePreview src={photoTransport?photoTransport.pending(i):apiImage("pending-photo",{id:p.id,requestId:p.requestId,index:String(i)})} label={proposedIds.length===1?"รูปใหม่ที่อยู่ระหว่างตรวจ":`รูปใหม่ที่อยู่ระหว่างตรวจ ${i+1}`}
                 onReady={()=>setReady(previous=>previous[id]?previous:{...previous,[id]:true})} compact={proposedIds.length>1}/>
               <label className="flex min-h-11 items-center gap-2 text-sm">
                 <input type="checkbox" aria-label={`เก็บรูปใหม่ ${i+1}`} checked={keep.includes(id)} disabled={busy||(!keep.includes(id)&&keep.length>=MAX_WORKER_PHOTOS)} onChange={()=>choose(id)}/>
@@ -228,9 +235,9 @@ function ReviewCard({entry:p,onDecided}:{entry:Proposal;onDecided:(decision:"APP
           </PhotoPanel>
         </div>
       </div>}
-      <label className="block text-sm font-medium">หมายเหตุผู้ดูแล (ไม่บังคับ)
+      {!photoTransport&&<label className="block text-sm font-medium">หมายเหตุผู้ดูแล (ไม่บังคับ)
         <input value={note} onChange={e=>setNote(e.target.value)} maxLength={300} className={field} />
-      </label>
+      </label>}
       {error&&<p className="rounded-xl bg-rose-50 p-3 text-sm text-rose-950" role="alert">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
         <button className={secondary+" order-2 sm:order-1"} disabled={busy} onClick={()=>void decide("REJECT")}>{p.type==="PHOTO"?"ไม่รับรูป":"ไม่รับข้อเสนอคะแนน"}</button>

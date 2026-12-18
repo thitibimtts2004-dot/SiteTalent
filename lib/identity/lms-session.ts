@@ -1,5 +1,5 @@
 import { parseLmsCompanyRoster } from "../lms-company-roster";
-import { lmsWorkloadStatusToken } from "./lms-workload-status";
+import { lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken } from "./lms-workload-status";
 import { linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -318,6 +318,33 @@ export async function getLmsCompanyRoster(token:string,projectId:string|null,sto
     post({projectId:canonicalId},valid.s.idToken),()=>new OpsError(503,"อ่านทะเบียนแรงงานบริษัทจาก LMS ไม่ได้ กรุณาเลือกโครงการเดียวหรือลองใหม่"))).data;
   if (!idle(valid.s,Date.now()) || !masterCatalogMode() || (workspace&&parallelBinding()!==binding)) throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
   return parseLmsCompanyRoster(data?.workers, mapped, session.actor.projectIds, projectId);
+}
+
+export async function requestLmsCompanyPhotos(token:string,projectId:string,workerId:string,action:string, fields:Record<string,unknown>={},store=opsStore()) {
+  if (!masterCatalogMode()) throw new OpsError(404,"ยังไม่เปิดคลังรูปแรงงานบริษัท");
+  if (!boundedId.test(projectId) || !boundedId.test(workerId)) throw new OpsError(400,"รหัสโครงการหรือรหัสแรงงานไม่ถูกต้อง");
+  const session=await getLmsSession(token,store);
+  if (!session) throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  if (session.actor.role==="ASSESSOR"||!session.actor.projectIds.includes(projectId)) throw new OpsError(403,"ไม่มีสิทธิ์ดูโครงการนี้");
+  const parallel=isWorkspaceToken(token), binding=parallelBinding();
+  const valid=await load(token,store,Date.now());
+  if (!valid || (parallel?(!binding||valid.s.workspaceBinding!==binding):Boolean(valid.s.workspaceBinding))) throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const mirror=await store.get<OpsProject & {lmsSourceId?:string}>("projects",projectId);
+  if (!mirror?.active || !mirror.lmsSourceId || !boundedId.test(mirror.lmsSourceId)) throw unavailable();
+  const request=post({...fields,action,workerId,projectId:mirror.lmsSourceId},valid.s.idToken);
+  const proof=await lmsCompanyPhotosWorkloadToken().catch(()=>{throw unavailable();});
+  const response=await fetch(endpoint(parallel?"workspace":"global")+"/api/auth/sitetalent/company-photos",{
+    ...request,headers:{...(request.headers as Record<string,string>),"x-sitetalent-workload-identity":proof},
+    redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8_000),
+  }).catch(()=>{throw unavailable();});
+  if (response.status>=500) throw unavailable();
+  if (!idle(valid.s,Date.now()) || !masterCatalogMode() || (parallel&&parallelBinding()!==binding)) throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  if (!response.ok) {
+    const fallback=response.status===403?"ไม่มีสิทธิ์จัดการรูปแรงงานในโครงการนี้":response.status===404?"ไม่พบรูปแรงงาน":"จัดการรูปไม่ได้ กรุณาลองใหม่";
+    const payload=await response.json().catch(()=>null);
+    throw new OpsError(response.status, typeof payload?.error==="string"?payload.error:fallback);
+  }
+  return response;
 }
 
 export async function recordLmsActivity(token:string,ageMs:number,store=opsStore()) {
