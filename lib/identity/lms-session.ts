@@ -1,3 +1,4 @@
+import { parseLmsCompanyRoster } from "../lms-company-roster";
 import { lmsWorkloadStatusToken } from "./lms-workload-status";
 import { linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
@@ -294,6 +295,29 @@ export async function getLmsDepartmentProjects(token:string,store=opsStore()) {
     .map(({p})=>({id:p.siteTalentId,name:p.projectName}));
   if (!idle(valid.s,Date.now()) || (master&&!masterCatalogMode()) || (workspace&&parallelBinding()!==binding)) return null;
   return {actor:session.actor,idle:session.idle,code:session.departmentCode,defaultProjectId:session.defaultProjectId,projects};
+}
+
+/** Company roster is read through the canonical LMS API; no SiteTalent roster writes or fallback. */
+export async function getLmsCompanyRoster(token:string,projectId:string|null,store=opsStore()) {
+  if (!masterCatalogMode()) throw new OpsError(404,"ยังไม่เปิดทะเบียนแรงงานบริษัทจาก LMS");
+  const session=await getLmsSession(token,store);
+  if (!session || session.actor.role==="ASSESSOR") throw new OpsError(403,"ไม่มีสิทธิ์ดูทะเบียนแรงงานบริษัท");
+  if (projectId===null && session.actor.role!=="ORG_ADMIN") throw new OpsError(403,"ไม่มีสิทธิ์ดูทุกโครงการ");
+  if (projectId!==null && !session.actor.projectIds.includes(projectId)) throw new OpsError(403,"ไม่มีสิทธิ์ดูโครงการนี้");
+  const workspace=isWorkspaceToken(token);
+  const valid=await load(token,store,Date.now());
+  const binding=parallelBinding();
+  if (!valid || (workspace ? (!binding || valid.s.workspaceBinding!==binding) : Boolean(valid.s.workspaceBinding))) {
+    throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  }
+  const mapped=links();
+  const mirror=projectId===null?null:await store.get<OpsProject & {lmsSourceId?:string}>("projects",projectId);
+  if (projectId!==null && (!mirror?.active || !mirror.lmsSourceId)) throw unavailable();
+  const canonicalId=mirror?.lmsSourceId??null;
+  const data=(await json(endpoint(workspace?"workspace":"global")+"/api/auth/sitetalent/company-roster/query",
+    post({projectId:canonicalId},valid.s.idToken),()=>new OpsError(503,"อ่านทะเบียนแรงงานบริษัทจาก LMS ไม่ได้ กรุณาเลือกโครงการเดียวหรือลองใหม่"))).data;
+  if (!idle(valid.s,Date.now()) || !masterCatalogMode() || (workspace&&parallelBinding()!==binding)) throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  return parseLmsCompanyRoster(data?.workers, mapped, session.actor.projectIds, projectId);
 }
 
 export async function recordLmsActivity(token:string,ageMs:number,store=opsStore()) {

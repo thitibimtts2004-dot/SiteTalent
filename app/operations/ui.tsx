@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createWorkforceReadCache, workforceReadAction } from "@/lib/workforce-read-cache";
+import CompanyLmsRoster from "./company-lms-roster";
 import AppDialog from "@/components/AppDialog";
 import AddWorkersMenu from "./add-workers-menu";
 import WorkerPortraitPicker from "./worker-portrait-picker";
@@ -57,7 +58,7 @@ function required(form: HTMLFormElement) { return Object.fromEntries(new FormDat
 function Field({ label, children }: { label:string; children:ReactNode }) {
   return <label className="block text-sm font-medium text-slate-800">{label}{children}</label>;
 }
-export default function Operations({ projects, managed, defaultProjectId, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; defaultProjectId?:string; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyName?:string }) {
+export default function Operations({ projects, managed, defaultProjectId, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyRosterFromLms=false, companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; defaultProjectId?:string; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyRosterFromLms?:boolean; companyName?:string }) {
   const [projectId,setProjectId]=useState(defaultProjectId ?? managed[0]?.id ?? "");
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
@@ -100,7 +101,8 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
   const allParams=new URLSearchParams({scope:"all"});
   if(tab!=="TRANSFERS"){allParams.set("kind",tab);if(archived)allParams.set("archive","yes");}
   if(pageCursor)allParams.set("cursor",pageCursor);
-  const loadAction=allProjects ? (tab==="TRANSFERS"?"transfers?":"roster?")+allParams : projectId ? workforceReadAction(tab==="TRANSFERS"
+  const useLmsCompanyRoster=tab==="COMPANY"&&companyRosterFromLms;
+  const loadAction=useLmsCompanyRoster?"":allProjects ? (tab==="TRANSFERS"?"transfers?":"roster?")+allParams : projectId ? workforceReadAction(tab==="TRANSFERS"
     ? { projectId, panel: tab }
     : { projectId, panel: tab, archived }) : "";
   const value=snapshot?.action===loadAction ? snapshot.value : undefined;
@@ -384,7 +386,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
         </div>
         {workforceTabs.map(kind=><div key={kind} role="tabpanel" id={panelId(kind)} aria-labelledby={tabId(kind)}
           hidden={tab!==kind} tabIndex={0} className="space-y-4 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600">
-        {tab===kind&&<>
+        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster key={projectId} projectId={projectId} revision={revision} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
@@ -486,7 +488,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
             })}
           </div>
         </section>
-        </>}
+        </>)}
         </div>)}
       </section>
       {allProjects&&(pageTrail.length>1||allPage?.next)&&<nav aria-label="หน้ารายการทุกโครงการ" className="flex flex-wrap items-center gap-2">
