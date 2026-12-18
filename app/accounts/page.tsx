@@ -32,6 +32,8 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
   const projects=overlayProjectLabels(localProjects,session.projectDisplays).filter(p=>user.projectScope!=="LMS_MAPPED" || canAccessProject(user,p.id));
   const linked=new Map((session.lmsCatalog??[]).map(p=>[p.siteTalentId,p]));
   const lms=lmsMode()||user.projectScope==="LMS_MAPPED";
+  const master=lmsMode()&&process.env.SITETALENT_LMS_MASTER_CATALOG_ENABLED==="true";
+  const directory=master?(session.lmsCatalog??[]).map(p=>({id:p.siteTalentId,name:p.projectName})):projects;
   const registration=lms&&session.canIssueLmsInvites&&(await readLmsOptions(!lmsMode())).registration;
   const active=projects.filter((p)=>p.active);
   const assignable=[...linked.values()].filter(p=>p.status===LMS_PROJECT_ACTIVE&&active.some(s=>s.id===p.siteTalentId));
@@ -83,9 +85,9 @@ export default async function AccountsPage({searchParams}:{searchParams:Params})
               <LmsProjectPopup href={lmsProjectEditorUrl("create")}>สร้างโครงการใน LMS</LmsProjectPopup>
               <a href={lmsProjectEditorUrl("create")} target="_blank" rel="noopener noreferrer" className="text-sm underline">เปิดในแท็บใหม่</a>
             </div>
-            <p className="text-xs text-slate-600">โครงการใหม่ต้องยืนยันการจับคู่รหัสก่อน จึงจะใช้กับสิทธิ์ SiteTalent ได้</p>
+            <p className="text-xs text-slate-600">{master?"โครงการใหม่ใช้รหัสเดิมจาก LMS เมื่อบัญชีได้รับสิทธิ์ ผู้ใช้ไม่ต้องเพิ่มทะเบียนซ้ำ":"โครงการใหม่ต้องยืนยันการจับคู่รหัสก่อน จึงจะใช้กับสิทธิ์ SiteTalent ได้"}</p>
           </div>
-          {projects.map((p)=>{
+          {directory.map((p)=>{
             const canonical=linked.get(p.id);
             return <article key={p.id} className={formClass}>
               <h3 className="break-words font-semibold">{canonical?.projectName??p.name}</h3>

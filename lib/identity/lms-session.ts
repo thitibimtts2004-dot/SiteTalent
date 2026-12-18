@@ -1,3 +1,5 @@
+import { linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
+import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
 import { createHash, randomBytes } from "node:crypto";
 import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { isOpsMemoryMode, opsStore } from "../ops-db";
@@ -19,7 +21,7 @@ const hash = (v:string) => createHash("sha256").update(v).digest("hex");
 
 type Link = { lmsId:string; siteTalentId:string };
 type Session = { uid:string; idToken:string; expiresAt:number; activityId:string; lastActivityAt:number; lastWriteAt:number; workspaceBinding?:string };
-type Scope = { uid:string; aud:string; iss:string; exp:number; name:string; username:string; roleId:string; projectLocationIds:string[]; canManageSiteTalentAccounts?:boolean };
+type Scope = { uid:string; aud:string; iss:string; exp:number; name:string; username:string; roleId:string; projectLocationIds:string[]; canManageSiteTalentAccounts?:boolean; siteTalentDepartment?:string|null; siteTalentHomeProjectId?:string|null };
 type Store = ReturnType<typeof opsStore>;
 const userError = () => new OpsError(401,"ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่มีสิทธิ์ใน SiteTalent");
 const unavailable = () => new OpsError(503,"ยังเชื่อมระบบ LMS ไม่ได้ กรุณาติดต่อผู้ดูแล");
@@ -72,20 +74,30 @@ async function scope(idToken:string,access:Access="global"): Promise<Scope> {
       raw.exp*1000<=Date.now() || typeof raw.username!=="string" || typeof raw.name!=="string") throw userError();
   return raw;
 }
+const masterCatalogMode=()=>lmsMode()&&process.env.SITETALENT_LMS_MASTER_CATALOG_ENABLED==="true";
 async function actorFor(idToken:string, store:Store, expectedUid?:string, parallel=false) {
   const access=parallel?"workspace":"global";
   const info=await scope(idToken,access);
   if (expectedUid && info.uid!==expectedUid) throw userError();
-  const mapped=links();
+  const established=links();
+  // Master mode is only allowed in the existing LMS-only mode; a legacy session
+  // must not be able to mutate projects using an outdated routing mirror.
+  const master=!parallel && masterCatalogMode();
+  const masterCatalog=master?linkCanonicalCatalog((await json(endpoint(access)+"/api/auth/sitetalent/projects/query",
+    post({visibility:"master"},idToken))).data?.projects,established):undefined;
+  const mapped=masterCatalog?masterCatalog.map(p=>({lmsId:p.id,siteTalentId:p.siteTalentId})):established;
   const principal=await lmsPrincipal(idToken,{
     async verifyIdToken() { return {uid:info.uid,aud:info.aud,iss:info.iss}; }, // only the LMS Admin SDK result
     async loadProfile(uid) {return uid===info.uid ? {id:uid,isActive:true,roleId:info.roleId,projectLocationIds:info.projectLocationIds}:null;},
   },mapped,(process.env.SITETALENT_LMS_OWNER_UIDS??"").split(",").map(s=>s.trim())).catch(() => {throw userError();});
   if (principal.role==="GOD" && !(process.env.SITETALENT_LMS_GOD_UIDS??"").split(",").map(s=>s.trim()).includes(principal.uid))
     throw userError();
-  const active = await Promise.all(principal.projectIds.map(id=>store.get<OpsProject>("projects",id)));
-  let catalog:LinkedLmsProject[] | undefined;
-  if (parallel || lmsProjectCatalogEnabled()) {
+  let catalog=masterCatalog;
+  if (masterCatalog) await projectRoutingMirrors(store,masterCatalog,established);
+  const active = masterCatalog
+    ? masterCatalog.map(row=>({id:row.siteTalentId,active:row.status===LMS_PROJECT_ACTIVE}))
+    : await Promise.all(principal.projectIds.map(id=>store.get<OpsProject>("projects",id)));
+  if (!masterCatalog&&(parallel || lmsProjectCatalogEnabled())) {
     const allowed = new Set(principal.projectIds);
     const projectLinks = mapped.filter(link=>allowed.has(link.siteTalentId));
     catalog = [];
@@ -100,7 +112,7 @@ async function actorFor(idToken:string, store:Store, expectedUid?:string, parall
   const liveActive=catalog&&new Set(catalog.filter(p=>p.status===LMS_PROJECT_ACTIVE).map(p=>p.siteTalentId));
   const projectIds = active.filter(p=>p?.active&&(!liveActive||liveActive.has(p.id))).map(p=>p!.id);
   const orgAdmin=principal.role==="GOD"||principal.role==="MD";
-  if ((!orgAdmin || parallel) && !projectIds.length) throw userError();
+  if ((!orgAdmin || parallel) && !projectIds.length && !(master&&catalog?.length)) throw userError();
   const actor: OpsActor = { id:`lms_${principal.uid}`, email:"", displayName:info.name||info.username||"บัญชี LMS",
     role:orgAdmin?"ORG_ADMIN":principal.role==="AM"?"SITE_ADMIN":"ASSESSOR", projectIds, projectScope:"LMS_MAPPED" };
   return {actor, info, catalog};
@@ -208,7 +220,9 @@ export async function getLmsSession(token:string,store=opsStore()) {
       const {actor,info,catalog}=await actorFor(valid.s.idToken,store,valid.s.uid,true);
       const checked=idle(valid.s,Date.now());
       if (!checked || parallelBinding()!==binding) return null;
-      return {actor,idle:checked,canIssueLmsInvites:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,canManageLmsAccounts:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,projectDisplays:catalog&&projectDisplays(catalog),
+      const departmentViews=lmsDepartmentReadEnabled() && ["AM","FM"].includes(info.roleId);
+      return {actor,idle:checked,defaultProjectId:lmsDepartmentReadEnabled() ? defaultAssignedSite(info.siteTalentHomeProjectId,catalog,actor.projectIds) : undefined,
+        departmentCode:departmentViews ? info.siteTalentDepartment??undefined : undefined,canIssueLmsInvites:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,canManageLmsAccounts:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,projectDisplays:catalog&&projectDisplays(catalog),
         lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined};
     }
     if (access) {
@@ -220,9 +234,43 @@ export async function getLmsSession(token:string,store=opsStore()) {
     if (workspace || valid.s.workspaceBinding) return null;
     const {actor,info,catalog}=await actorFor(valid.s.idToken,store,valid.s.uid);
     const checked=idle(valid.s,Date.now());
-    return checked?{actor,idle:checked,canIssueLmsInvites:actor.role==="ORG_ADMIN"&&(info.roleId==="GOD"||info.canManageSiteTalentAccounts===true),canManageLmsAccounts:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,projectDisplays:catalog&&projectDisplays(catalog),lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined}:null;
+    return checked?{actor,idle:checked,departmentCode:masterCatalogMode()&&lmsDepartmentReadEnabled()&&["AM","FM"].includes(info.roleId)?info.siteTalentDepartment??undefined:undefined,defaultProjectId:lmsDepartmentReadEnabled() && catalog ? defaultAssignedSite(info.siteTalentHomeProjectId,catalog,actor.projectIds) : undefined,canIssueLmsInvites:actor.role==="ORG_ADMIN"&&(info.roleId==="GOD"||info.canManageSiteTalentAccounts===true),canManageLmsAccounts:actor.role==="ORG_ADMIN"&&info.canManageSiteTalentAccounts===true,projectDisplays:catalog&&projectDisplays(catalog),lmsCatalog:actor.role==="ORG_ADMIN"?catalog:undefined}:null;
   } catch { return null; }
 }
+/** Only this isolated read-only view can ask LMS for department projects. */
+export async function getLmsDepartmentProjects(token:string,store=opsStore()) {
+  const workspace=isWorkspaceToken(token);
+  const master=!workspace&&masterCatalogMode();
+  if (!lmsDepartmentReadEnabled() || (!master&&(!parallelLmsEnabled()||!workspace))) return null;
+  const session=await getLmsSession(token,store);
+  if (!session || !("departmentCode" in session) || !session.departmentCode) return null;
+  const valid=await load(token,store,Date.now());
+  const binding=parallelBinding();
+  if (!valid || (master?Boolean(valid.s.workspaceBinding):(!binding||valid.s.workspaceBinding!==binding))) return null;
+  const mapped=links();
+  let catalog:LinkedLmsProject[]=[];
+  if(master){
+    const result=(await json(endpoint("global")+"/api/auth/sitetalent/projects/query",
+      post({visibility:"master-department"},valid.s.idToken))).data;
+    catalog=linkCanonicalCatalog(result?.projects,mapped);
+    await projectRoutingMirrors(store,catalog,mapped);
+  }else{
+    for(let offset=0;offset<mapped.length;offset+=100){
+      const chunk=mapped.slice(offset,offset+100);
+      const result=(await json(endpoint("workspace")+"/api/auth/sitetalent/projects/query",
+        post({ids:chunk.map(link=>link.lmsId),visibility:"department"},valid.s.idToken))).data;
+      const parsed=parseLmsProjects(result?.projects,chunk);
+      if (!parsed) throw unavailable();
+      catalog.push(...parsed);
+    }
+  }
+  const projects=(await Promise.all(catalog.map(async p=>({p,local:await store.get<OpsProject>("projects",p.siteTalentId)}))))
+    .filter(({p,local})=>local?.active&&p.status===LMS_PROJECT_ACTIVE)
+    .map(({p})=>({id:p.siteTalentId,name:p.projectName}));
+  if (!idle(valid.s,Date.now()) || (master?!masterCatalogMode():parallelBinding()!==binding)) return null;
+  return {actor:session.actor,idle:session.idle,code:session.departmentCode,defaultProjectId:session.defaultProjectId,projects};
+}
+
 export async function recordLmsActivity(token:string,ageMs:number,store=opsStore()) {
   if (!Number.isSafeInteger(ageMs)||ageMs<0||ageMs>ACTIVITY_MAX_AGE_MS) return null;
   const valid=await getLmsSession(token,store);

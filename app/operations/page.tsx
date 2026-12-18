@@ -32,10 +32,11 @@ export default async function OperationsPage() {
           <h1 className="text-2xl font-semibold text-slate-950">จัดการแรงงานรายโครงการ</h1>
           <p className="mt-1 text-sm text-slate-600">{actor.displayName} · {actor.role === "ORG_ADMIN" ? "ผู้ดูแลส่วนกลาง" : "ผู้ดูแลไซต์"}</p>
         </div>
+        {session.departmentCode&&<Link href="/department" prefetch={false} className="underline">ดูรายชื่อในสังกัด {session.departmentCode}</Link>}
         {assessmentEnabled()&&<Link href="/assess" prefetch={false}
           className="inline-flex min-h-11 items-center rounded-xl border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700">เสนอประเมินทักษะแรงงาน</Link>}
       </header>
-      <Operations key={JSON.stringify([actor.id, actor.role, managed.map(p=>p.id).sort()])} projects={options} managed={managed} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
+      <Operations key={JSON.stringify([actor.id, actor.role, session.defaultProjectId, managed.map(p=>p.id).sort()])} projects={options} managed={managed} defaultProjectId={session.defaultProjectId} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
     </div>
     </WorkspaceShell>
   );
