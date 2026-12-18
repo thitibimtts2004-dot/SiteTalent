@@ -1,3 +1,4 @@
+import { assessmentProjectActive } from "../identity/lms-session";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { OpsError, assertProjectAccess, canAccessProject, type OpsActor, type OpsProject } from "../ops-contract";
 import { opsStore, type OpsReader, type OpsTransaction } from "../ops-db";
@@ -42,7 +43,8 @@ export function scorePatch(raw: unknown): ScorePatch {
   return Object.fromEntries(entries);
 }
 async function activeProject(db: OpsReader, id: string) {
-  return (await db.get<OpsProject>("projects", id))?.active === true;
+  const project=await db.get<OpsProject & {lmsSourceId?:string}>("projects",id);
+  return !!project&&assessmentProjectActive(project);
 }
 async function managed(db: OpsReader, actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">) {
   const w = await db.get<Worker>(workforceBucket(ref.kind), safeId(ref.workerId));
@@ -60,8 +62,8 @@ async function guest(db: OpsReader, input: AssessCredential) {
       !timingSafeEqual(Buffer.from(grant.digest,"hex"), Buffer.from(sha(accessCode),"hex"))) throw hidden();
   const w = await db.get<Worker>(workforceBucket(kind), id);
   if (!w || !current(w) || w.projectId !== grant.projectId || generation(w) !== grant.generation) throw hidden();
-  const project = await db.get<OpsProject>("projects",w.projectId);
-  if (!project?.active) throw hidden();
+  const project = await db.get<OpsProject & {lmsSourceId?:string}>("projects",w.projectId);
+  if (!project||!await assessmentProjectActive(project)) throw hidden();
   return { w, grant, grantId, project };
 }
 export async function issueAccess(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, db = opsStore()) {

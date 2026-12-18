@@ -88,10 +88,10 @@ function LookupField({label,value,change,options,placeholder,maxLength,browseLab
 
 const fold=(s:string)=>s.normalize("NFKC").trim().toLocaleLowerCase("th");
 
-export default function SearchWorkers({projects,close,select,initialQuery=""}:{
-  projects:{id:string;name:string}[]; close:()=>void; select:(w:ManagedWorkerChoice)=>void; initialQuery?:string;
+export default function SearchWorkers({projects,close,select,initialQuery="",defaultProjectId}:{
+  projects:{id:string;name:string}[]; close:()=>void; select:(w:ManagedWorkerChoice)=>void; initialQuery?:string; defaultProjectId?:string;
 }) {
-  const [projectId,setProject]=useState(projects[0]?.id??"");
+  const [projectId,setProject]=useState(defaultProjectId??projects[0]?.id??"");
   const [kind,setKind]=useState<WorkerKind|"">("");
   const [filters,setFilters]=useState({query:initialQuery,employer:"",exactEmployer:false});
   const [employers,setEmployers]=useState<string[]>([]);
@@ -148,6 +148,7 @@ export default function SearchWorkers({projects,close,select,initialQuery=""}:{
       <p className="text-sm text-slate-600">พิมพ์เพื่อดูคำแนะนำ หรือดับเบิลคลิกช่องค้นหาเพื่อเปิดรายชื่อ</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-sm font-medium">โครงการก่อสร้าง<select className={field} required value={projectId} onChange={e=>{setProject(e.target.value);resetEmployer();}}>
+          {!projectId&&<option value="" disabled>เลือกโครงการ</option>}
           {projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
         </select></label>
         <label className="text-sm font-medium">ประเภทแรงงาน<select className={field} value={kind} onChange={e=>{setKind(e.target.value as WorkerKind|"");resetEmployer();}}>

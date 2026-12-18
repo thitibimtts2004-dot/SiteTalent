@@ -118,6 +118,15 @@ export async function listRoster(actor: OpsActor, scope: RosterScope, db: Reader
     : { projectId: scope.projectId, status: "ACTIVE" });
   return rows.sort((a, b) => a.code.localeCompare(b.code, "th", { numeric: true }));
 }
+/** Projection used only by the verified department view; never mingles read and write scope. */
+export async function listDepartmentRoster(verifiedProjects:readonly {id:string}[], projectId:string, kind:WorkerKind, db:Reader=opsStore()) {
+  if (!verifiedProjects.some(project=>project.id===projectId)) fail(403,"ไม่มีสิทธิ์ดูโครงการนี้");
+  await findProject(db,projectId,true);
+  const rows=await db.list<Worker>(bucket(kind),{projectId,status:"ACTIVE"},201);
+  const people=rows.slice(0,200).map(({name,position,contractor})=>({name,position,contractor}));
+  return {people,truncated:rows.length>200};
+}
+
 export async function getHistory(actor: OpsActor, ref: WorkerRef, db = opsStore()): Promise<AuditEvent[]> {
   const w = await readWorker(db, actor, ref);
   const rows = await db.list<AuditEvent>(AUDIT, { kind: w.kind, workerId: w.id });

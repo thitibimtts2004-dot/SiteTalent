@@ -57,8 +57,8 @@ function required(form: HTMLFormElement) { return Object.fromEntries(new FormDat
 function Field({ label, children }: { label:string; children:ReactNode }) {
   return <label className="block text-sm font-medium text-slate-800">{label}{children}</label>;
 }
-export default function Operations({ projects, managed, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyName?:string }) {
-  const [projectId,setProjectId]=useState(managed[0]?.id ?? "");
+export default function Operations({ projects, managed, defaultProjectId, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; defaultProjectId?:string; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyName?:string }) {
+  const [projectId,setProjectId]=useState(defaultProjectId ?? managed[0]?.id ?? "");
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
   const [search,setSearch]=useState("");
@@ -337,6 +337,7 @@ export default function Operations({ projects, managed, allowAllProjects=false, 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4" aria-label="ขอบเขตงาน">
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
           <Field label="โครงการก่อสร้าง"><select className={field} value={projectId} onChange={e=>selectPage(tab,e.target.value)} disabled={busy}>
+            {!projectId&&<option value="" disabled>เลือกโครงการ</option>}
             {allowAllProjects&&<option value={ALL_PROJECTS}>ทุกโครงการ</option>}
             {managed.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
           </select></Field>

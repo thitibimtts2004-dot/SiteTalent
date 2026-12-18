@@ -38,7 +38,7 @@ function WorkerAvatar({worker}:{worker?:WorkerPhotoPreview|null}) {
   </div>;
 }
 
-export default function ProposalForm({codeOnly,managed,assessorOnly,projects}:{codeOnly:boolean;managed:boolean;assessorOnly?:boolean;projects:{id:string;name:string}[]}) {
+export default function ProposalForm({codeOnly,managed,assessorOnly,projects,defaultProjectId}:{codeOnly:boolean;managed:boolean;assessorOnly?:boolean;defaultProjectId?:string;projects:{id:string;name:string}[]}) {
   const [credential,setCredential]=useState<AssessCredential>(blank);
   const [proposer,setProposer]=useState("");
   const [subjectKind,setSubjectKind]=useState<AssessCredential["kind"]|"">("");
@@ -109,7 +109,7 @@ export default function ProposalForm({codeOnly,managed,assessorOnly,projects}:{c
   const inputStage=!pickedWorker&&!result;
   const canBrowse=codeOnly&&managed&&projects.length>0;
   return <main className={"flex min-h-[100svh] w-full justify-center bg-[#f2f0f8] px-3 py-6 sm:px-8 sm:py-10 "+(inputStage?"items-start sm:items-center":"items-start")}>
-    {searchOpen&&managed&&codeOnly&&<SearchWorkers projects={projects} initialQuery={credential.code} close={()=>setSearchOpen(false)} select={worker=>{
+    {searchOpen&&managed&&codeOnly&&<SearchWorkers projects={projects} defaultProjectId={defaultProjectId} initialQuery={credential.code} close={()=>setSearchOpen(false)} select={worker=>{
       setSelectedWorker(worker);setCredential(old=>({...old,code:worker.workerCode}));setSearchOpen(false);
     }}/>}
     <div className={"w-full rounded-3xl border border-violet-100 bg-white shadow-[0_22px_65px_-34px_rgba(44,28,87,0.36)] "+(inputStage?"max-w-5xl overflow-hidden lg:grid lg:min-h-[552px] lg:grid-cols-[minmax(0,0.93fr)_minmax(0,1.07fr)]":"max-w-6xl")}>
