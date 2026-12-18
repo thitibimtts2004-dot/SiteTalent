@@ -16,7 +16,7 @@ function PortraitIcon(){
   </svg>;
 }
 
-function Portrait({worker,onOpen}:{worker:Worker;onOpen?:()=>void}){
+function Portrait({worker,onOpen,portraitSrc}:{worker:Worker;onOpen?:()=>void;portraitSrc?:string}){
   const tile=useRef<HTMLDivElement>(null);
   const [visible,setVisible]=useState(false),[failed,setFailed]=useState(false);
   const approved=Boolean(onOpen&&worker.hasPortrait);
@@ -30,8 +30,8 @@ function Portrait({worker,onOpen}:{worker:Worker;onOpen?:()=>void}){
     observer.observe(node);
     return ()=>observer.disconnect();
   },[approved,visible]);
-  const src="/api/assessment/portrait?"+new URLSearchParams({kind:worker.kind,workerId:worker.id,
-    ...(worker.portraitVersion?{v:worker.portraitVersion}:{})});
+  const src=portraitSrc??("/api/assessment/portrait?"+new URLSearchParams({kind:worker.kind,workerId:worker.id,
+    ...(worker.portraitVersion?{v:worker.portraitVersion}:{})}));
   const content=approved&&visible&&!failed
     // Secured no-store image endpoint, not Next's shared image optimizer.
     // eslint-disable-next-line @next/next/no-img-element
@@ -126,16 +126,16 @@ function Datum({label,children}:{label:string;children:ReactNode}){
   return <div className="min-w-0"><dt className={tag}>{label}</dt><dd className="break-words text-sm text-slate-900">{children}</dd></div>;
 }
 
-export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKER_COMPANY,onPortrait,actions,renderMenu,onRestore,busy=false}:{
-  worker:Worker;projectName:string;companyName?:string;onPortrait?:()=>void;
+export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKER_COMPANY,onPortrait,actions,renderMenu,onRestore,busy=false,portraitSrc,skillsUnavailable=false,photoPending=false}:{
+  worker:Worker;projectName:string;companyName?:string;onPortrait?:()=>void;portraitSrc?:string;skillsUnavailable?:boolean;photoPending?:boolean;
   actions?:Action[];renderMenu?:(actions:Action[])=>ReactNode;onRestore?:()=>void;busy?:boolean;
 }){
   const active=worker.status==="ACTIVE",pending=Boolean(worker.pendingTransferId);
-  const status=!active?"เก็บถาวร":pending?"ระหว่างเคลื่อนย้าย":"ใช้งาน";
+  const status=!active?(skillsUnavailable?"ไม่ใช้งาน":"เก็บถาวร"):pending?"ระหว่างเคลื่อนย้าย":"ใช้งาน";
   const affiliation=worker.kind==="COMPANY"?companyName:worker.contractor?.trim()||"ยังไม่ได้ระบุ";
   return <article className="min-w-0 space-y-3 rounded-2xl border border-violet-100 border-t-4 border-t-violet-500 bg-white p-3 shadow-sm sm:p-4">
     <div className="flex items-start gap-3">
-      <Portrait key={JSON.stringify([worker.kind,worker.id,worker.portraitVersion])} worker={worker} onOpen={onPortrait}/>
+      <Portrait key={JSON.stringify([worker.kind,worker.id,worker.portraitVersion])} worker={worker} onOpen={onPortrait} portraitSrc={portraitSrc}/>
       <dl className="min-w-0 flex-1 space-y-1">
         <Datum label="ชื่อ–นามสกุล"><h3 className="text-base font-bold leading-snug">{worker.name}</h3></Datum>
         <Datum label="รหัสแรงงาน"><span className="font-semibold">{worker.code}</span></Datum>
@@ -149,7 +149,8 @@ export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKE
       {!active&&worker.archiveReason&&<Datum label="เหตุผลที่เก็บถาวร">{worker.archiveReason}</Datum>}
     </dl>
     <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-      <SkillsSummary worker={worker}/>
+      {skillsUnavailable?<span className="text-sm text-slate-600">ยังไม่เชื่อมข้อมูลทักษะ</span>:<SkillsSummary worker={worker}/>}
+      {photoPending&&onPortrait&&<button type="button" onClick={onPortrait} className="min-h-11 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">รูปใหม่รอตรวจ</button>}
       {actions&&renderMenu&&renderMenu(actions)}
       {onRestore&&<button type="button" disabled={busy} onClick={onRestore}
         className="min-h-11 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700 disabled:opacity-50">คืนกลับทะเบียน</button>}

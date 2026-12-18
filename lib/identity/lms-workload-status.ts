@@ -1,10 +1,12 @@
 const audience="https://lms-backend-515109143375.asia-southeast1.run.app/api/auth/sitetalent/project-active";
-const metadataUrl="http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience="+encodeURIComponent(audience);
-let cached:{token:string;reuseUntil:number}|null=null;
-let pending:Promise<string>|null=null;
+const companyPhotosAudience="https://lms-backend-515109143375.asia-southeast1.run.app/api/auth/sitetalent/company-photos";
 
-/** Uses the existing runtime service identity. Never called by the browser. */
-export async function lmsWorkloadStatusToken():Promise<string> {
+function workloadToken(target: string) {
+ const metadataUrl="http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience="+encodeURIComponent(target);
+ let cached:{token:string;reuseUntil:number}|null=null;
+ let pending:Promise<string>|null=null;
+ /** Uses the existing runtime service identity. Never called by the browser. */
+ return async function tokenForAudience():Promise<string> {
   if(cached&&Date.now()<cached.reuseUntil)return cached.token;
   if(!pending)pending=(async()=>{
     const response=await fetch(metadataUrl,{headers:{"Metadata-Flavor":"Google"},redirect:"error",
@@ -20,3 +22,6 @@ export async function lmsWorkloadStatusToken():Promise<string> {
   })().finally(()=>{pending=null});
   return pending;
 }
+}
+export const lmsWorkloadStatusToken=workloadToken(audience);
+export const lmsCompanyPhotosWorkloadToken=workloadToken(companyPhotosAudience);

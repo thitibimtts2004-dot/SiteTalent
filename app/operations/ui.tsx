@@ -386,7 +386,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
         </div>
         {workforceTabs.map(kind=><div key={kind} role="tabpanel" id={panelId(kind)} aria-labelledby={tabId(kind)}
           hidden={tab!==kind} tabIndex={0} className="space-y-4 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600">
-        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster key={projectId} projectId={projectId} revision={revision} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
+        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster companyName={companyName} photoTools={assessmentTools} key={projectId} projectId={projectId} revision={revision} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
