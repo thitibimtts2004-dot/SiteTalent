@@ -38,10 +38,10 @@ function Portrait({worker,onOpen,portraitSrc}:{worker:Worker;onOpen?:()=>void;po
     ? <img src={src} loading="lazy" decoding="async" width={84} height={100} alt="รูปแรงงานที่อนุมัติแล้ว"
         className="h-full w-full object-cover" onError={()=>setFailed(true)}/>
     : <><PortraitIcon/><span className="sr-only">ยังไม่มีรูปที่แสดงได้</span></>;
-  return <div ref={tile} className="h-24 w-20 shrink-0 sm:h-28 sm:w-[5.25rem]">
-    {onOpen?<button type="button" className="grid h-full w-full place-items-center overflow-hidden rounded-lg border border-violet-200 bg-violet-50 text-violet-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700"
+  return <div ref={tile} className="h-28 w-[5.15rem] shrink-0 sm:h-[7.5rem] sm:w-[5.5rem]">
+    {onOpen?<button type="button" className="grid h-full w-full place-items-center overflow-hidden rounded-md border border-violet-200 bg-violet-50 text-violet-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700"
       aria-label={"เปิดจัดการรูปแรงงาน "+worker.name} onClick={onOpen}>{content}</button>
-      :<div className="grid h-full w-full place-items-center rounded-lg border border-violet-200 bg-violet-50 text-violet-500">{content}</div>}
+      :<div className="grid h-full w-full place-items-center rounded-md border border-violet-200 bg-violet-50 text-violet-600">{content}</div>}
   </div>;
 }
 
@@ -133,27 +133,32 @@ export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKE
   const active=worker.status==="ACTIVE",pending=Boolean(worker.pendingTransferId);
   const status=!active?(skillsUnavailable?"ไม่ใช้งาน":"เก็บถาวร"):pending?"ระหว่างเคลื่อนย้าย":"ใช้งาน";
   const affiliation=worker.kind==="COMPANY"?companyName:worker.contractor?.trim()||"ยังไม่ได้ระบุ";
-  return <article className="min-w-0 space-y-3 rounded-2xl border border-violet-100 border-t-4 border-t-violet-500 bg-white p-3 shadow-sm sm:p-4">
-    <div className="flex items-start gap-3">
+  return <article className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-violet-200 bg-white shadow-sm" aria-label={worker.name}>
+    <header className="flex min-h-12 items-center justify-between gap-2 bg-violet-950 px-3 py-2 text-white sm:px-4">
+      <div className="min-w-0">
+        <p className="break-words text-xs font-semibold leading-tight">{affiliation}</p>
+        <p className="mt-0.5 text-[0.65rem] font-medium tracking-wide text-violet-200">บัตรประจำตัว · {worker.kind==="COMPANY"?"แรงงานบริษัท":"แรงงานผู้รับเหมา"}</p>
+      </div>
+      <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${!active?"bg-slate-100 text-slate-800":pending?"bg-amber-100 text-amber-900":"bg-emerald-100 text-emerald-900"}`}>{status}</span>
+    </header>
+    <div className="flex flex-1 items-start gap-3 bg-gradient-to-br from-white to-violet-50/60 px-3 py-3 sm:px-4">
       <Portrait key={JSON.stringify([worker.kind,worker.id,worker.portraitVersion])} worker={worker} onOpen={onPortrait} portraitSrc={portraitSrc}/>
-      <dl className="min-w-0 flex-1 space-y-1">
-        <Datum label="ชื่อ–นามสกุล"><h3 className="text-base font-bold leading-snug">{worker.name}</h3></Datum>
-        <Datum label="รหัสแรงงาน"><span className="font-semibold">{worker.code}</span></Datum>
-        <Datum label="ตำแหน่ง">{worker.position||"ยังไม่ได้ระบุ"}</Datum>
-      </dl>
+      <div className="min-w-0 flex-1">
+        <h3 className="break-words text-lg font-bold leading-tight text-slate-950">{worker.name}</h3>
+        <dl className="mt-1.5 space-y-1">
+          <Datum label="รหัสแรงงาน"><span className="font-mono font-semibold tracking-wider">{worker.code}</span></Datum>
+          <Datum label="ตำแหน่ง">{worker.position||"ยังไม่ได้ระบุ"}</Datum>
+          <Datum label="โครงการ">{projectName}</Datum>
+          {!active&&worker.archiveReason&&<Datum label="เหตุผลที่เก็บถาวร">{worker.archiveReason}</Datum>}
+        </dl>
+      </div>
     </div>
-    <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-violet-100 pt-2">
-      <Datum label="บริษัท">{affiliation}</Datum>
-      <Datum label="โครงการ"><span className="sr-only">โครงการ: </span>{projectName}</Datum>
-      <Datum label="สถานะ"><span className={`inline-block rounded-full px-2 py-1 text-xs font-semibold ${!active?"bg-slate-100 text-slate-800":pending?"bg-amber-100 text-amber-900":"bg-emerald-50 text-emerald-900"}`}>{status}</span></Datum>
-      {!active&&worker.archiveReason&&<Datum label="เหตุผลที่เก็บถาวร">{worker.archiveReason}</Datum>}
-    </dl>
-    <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-      {skillsUnavailable?<span className="text-sm text-slate-600">ยังไม่เชื่อมข้อมูลทักษะ</span>:<SkillsSummary worker={worker}/>}
+    <footer className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-violet-100 bg-white px-3 py-2 sm:px-4">
+      {skillsUnavailable?<span className="text-xs text-slate-600">ยังไม่เชื่อมข้อมูลทักษะ</span>:<SkillsSummary worker={worker}/>}
       {photoPending&&onPortrait&&<button type="button" onClick={onPortrait} className="min-h-11 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">รูปใหม่รอตรวจ</button>}
       {actions&&renderMenu&&renderMenu(actions)}
       {onRestore&&<button type="button" disabled={busy} onClick={onRestore}
         className="min-h-11 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700 disabled:opacity-50">คืนกลับทะเบียน</button>}
-    </div>
+    </footer>
   </article>;
 }

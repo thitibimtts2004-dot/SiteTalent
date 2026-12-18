@@ -6,3 +6,9 @@
 - The bridge requires a SiteTalent App Hosting workload token scoped to the photo endpoint and the active LMS session. The LMS checks the current actor, active project and assignment for each request, with the checks inside the photo write transaction. No direct client Firestore access or public image URLs are used.
 - Deploy the LMS API first using the existing Cloud Run pipeline, then SiteTalent. Confirm anonymous denial on both; after rollout use authorized accounts for realistic smoke checks. Don't upload test portraits to a real person's record without a controlled test record or authorized image.
 - Rollback: revert the SiteTalent release first, then the LMS release if necessary. The old UI has no writes to the new portrait collections; retain accepted photos and audit records on rollback.
+
+## UI parity and roster cache
+
+The company and contractor card dialogs use the same attachment and approved gallery component. Company reviews stay on the linked LMS card; contractor proposals stay in the existing contractor queue. The worker ID card header shows the employer and type above the photograph, name, code, position and project.
+
+The company roster keeps a bounded (12 scopes), 60-second cache in the current operations page only. Returning to the same project or switching tabs can reuse it. Manual refresh invalidates the selected company scope. A photo upload or review updates only the affected worker in existing matching snapshots and does not extend the freshness of other rows. There is no client cache of protected photo bytes and no durable browser storage. Server-side project authorization is unchanged.

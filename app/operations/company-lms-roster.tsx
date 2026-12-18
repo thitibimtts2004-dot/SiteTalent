@@ -1,34 +1,56 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { createWorkforceReadCache } from "@/lib/workforce-read-cache";
 import type { LmsCompanyWorker } from "@/lib/lms-company-roster";
 
 import WorkerCard from "./worker-card";
 import CompanyPhotoDialog, { companyPhotoImage } from "./company-photo-dialog";
 
-export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools }:{
-  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;
+export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, cache: suppliedCache }:{
+  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
 }) {
-  const [rows,setRows]=useState<LmsCompanyWorker[]|null>(null);
+  const [localCache]=useState(()=>createWorkforceReadCache<LmsCompanyWorker[]>());
+  const cache=suppliedCache??localCache;
+  const [rows,setRows]=useState<LmsCompanyWorker[]|null>(()=>cache.peek(projectId)??null);
   const [error,setError]=useState("");
   const [search,setSearch]=useState("");
   const [inactive,setInactive]=useState(false);
   const [opened,setOpened]=useState<LmsCompanyWorker|null>(null);
   const openedId=opened?.id;
   const updateVersion=useCallback((portraitVersion:string,pending:boolean)=>{
-    setRows(current=>current?.map(w=>w.id===openedId?{...w,portraitVersion,photoPending:pending?true:undefined}:w)??null);
-  },[openedId]);
+    const patch=(current:LmsCompanyWorker[])=>current.map(w=>w.id===openedId&&
+      ((w.portraitVersion??"")!==portraitVersion||!!w.photoPending!==pending)?
+      {...w,portraitVersion,photoPending:pending?true as const:undefined}:w);
+    cache.update(projectId,patch);
+    // An already cached aggregate and an already cached exact view can coexist.
+    // Update only the same canonical worker in either view.
+    if (opened?.projectId) for(const key of new Set(["*",opened.projectId])) if(key!==projectId) cache.update(key,patch);
+    setRows(current=>current?patch(current):null);
+  },[cache,projectId,openedId,opened?.projectId]);
   useEffect(()=>{
     if(!projectId)return;
-    const abort=new AbortController();
-    setRows(null);setError("");
-    fetch("/api/company-roster?"+new URLSearchParams({projectId}),{cache:"no-store",signal:abort.signal})
-      .then(async res=>{
-        const data=await res.json();
-        if(!res.ok||!Array.isArray(data))throw Error(data?.error || "อ่านทะเบียนจาก LMS ไม่ได้");
-        if(!abort.signal.aborted)setRows(data);
-      }).catch(e=>{if(!abort.signal.aborted)setError(e instanceof Error?e.message:"อ่านทะเบียนจาก LMS ไม่ได้");});
-    return ()=>abort.abort();
-  },[projectId,revision]);
+    let mounted=true;
+    const cached=cache.peek(projectId);
+    setRows(cached??null);setError("");
+    void cache.read(projectId,async signal=>{
+      const res=await fetch("/api/company-roster?"+new URLSearchParams({projectId}),{cache:"no-store",signal});
+      const data=await res.json().catch(()=>null);
+      if(res.status===401||res.status===403) {
+        // End this read with its auth message before draining other scopes.
+        cache.invalidateWhere(key=>key!==projectId);
+      }
+      if(!res.ok||!Array.isArray(data))throw Error(data?.error || "อ่านทะเบียนจาก LMS ไม่ได้");
+      return data as LmsCompanyWorker[];
+    }).then(value=>{if(mounted)setRows(value);}).catch(e=>{
+      if(mounted&&e?.name!=="AbortError"){setRows(null);setOpened(null);setError(e instanceof Error?e.message:"อ่านทะเบียนจาก LMS ไม่ได้");}
+    });
+    return ()=>{mounted=false;};
+  },[cache,projectId,revision]);
+  useEffect(()=>{
+    const discard=()=>{cache.clear();setRows(null);setOpened(null);};
+    window.addEventListener("pagehide",discard);
+    return ()=>window.removeEventListener("pagehide",discard);
+  },[cache]);
   const [pendingOnly,setPendingOnly]=useState(false);
   const names=new Map(projects.map(p=>[p.id,p.name]));
   const q=search.trim().toLocaleLowerCase("th");

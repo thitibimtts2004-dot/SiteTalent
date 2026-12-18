@@ -61,6 +61,20 @@ async function main() {
   assert.equal(c.peek(a), undefined);
   assert.deepEqual(await c.read(a, async () => ["retry"]), ["retry"]);
 
+  let photoNow=0;
+  const photos=createWorkforceReadCache<{id:string;v:string}[]>(()=>photoNow,60,4);
+  await photos.read("P003",async()=>[{id:"A",v:"old"},{id:"B",v:"unchanged"}]);
+  await photos.read("P004",async()=>[]);
+  photoNow=45;
+  photos.update("P003",rows=>rows.map(row=>row.id==="A"?{...row,v:"new"}:row));
+  assert.deepEqual(photos.peek("P003"),[{id:"A",v:"new"},{id:"B",v:"unchanged"}]);
+  assert.deepEqual(photos.peek("P004"),[]);
+  photos.update("P005",()=>[{id:"invented",v:"not stored"}]);
+  assert.equal(photos.peek("P005"),undefined);
+  photoNow=60;
+  assert.equal(photos.peek("P003"),undefined);
+  assert.equal(photos.peek("P004"),undefined);
+
   const small = createWorkforceReadCache<string>(() => now,60,2);
   await small.read("one",async () => "1");
   await small.read("two",async () => "2");

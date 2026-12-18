@@ -46,7 +46,15 @@ function ImagePreview({src,label,onReady,missingText,lazy=false,compact=false}:{
   </div>;
 }
 
-export function WorkerAssessmentTools({worker:w,codeOnly}:{worker:Worker;codeOnly:boolean}){
+type PhotoWorker=Pick<Worker,"id"|"kind"|"status"|"hasPortrait"|"pendingTransferId">;
+type WorkerPhotoTransport={
+  gallery:()=>Promise<PortraitGallery>;
+  portrait:(photoId:string)=>string;
+  upload:(files:readonly File[])=>Promise<unknown>;
+};
+export function WorkerAssessmentTools({worker:w,codeOnly,photoTransport,pending=false,onBusyChange}:{
+  worker:PhotoWorker;codeOnly:boolean;photoTransport?:WorkerPhotoTransport;pending?:boolean;onBusyChange?:(busy:boolean)=>void;
+}){
   const [access,setAccess]=useState("");
   const [expires,setExpires]=useState("");
   const [note,setNote]=useState("");
@@ -61,14 +69,17 @@ export function WorkerAssessmentTools({worker:w,codeOnly}:{worker:Worker;codeOnl
     return ()=>window.removeEventListener("pagehide",clear);
   },[]);
   async function perform(work:()=>Promise<void>){
-    setBusy(true);setError("");setNote("");
-    try{await work();}catch(e){setError(report(e));}finally{setBusy(false);}
+    setBusy(true);onBusyChange?.(true);setError("");setNote("");
+    try{await work();}catch(e){setError(report(e));}finally{setBusy(false);onBusyChange?.(false);}
   }
   async function upload(e:FormEvent<HTMLFormElement>){
-    e.preventDefault(); if(!files.length) return;
+    e.preventDefault(); if(busy||pending||!files.length) return;
     await perform(async()=>{
-      const body=new FormData();body.set("kind",w.kind);body.set("workerId",w.id);for(const file of files)body.append("photo",file);
-      await assessmentRequest("admin-photo",body);
+      if (photoTransport) await photoTransport.upload(files);
+      else {
+        const body=new FormData();body.set("kind",w.kind);body.set("workerId",w.id);for(const file of files)body.append("photo",file);
+        await assessmentRequest("admin-photo",body);
+      }
       setFiles([]);
       setNote("ส่งรูปเข้าคิวแล้ว รูปเดิมจะไม่เปลี่ยนจนกว่าจะอนุมัติที่คิวรูปแรงงาน");
     });
@@ -81,21 +92,21 @@ export function WorkerAssessmentTools({worker:w,codeOnly}:{worker:Worker;codeOnl
         {gallery?<div className="space-y-2">
           <p className="text-sm font-semibold text-violet-950">เก็บไว้ {gallery.ids.length}/{MAX_WORKER_PHOTOS} รูป</p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">{gallery.ids.map((id,i)=><figure key={id} className="min-w-0">
-            <ImagePreview src={apiImage("portrait",{...ref,photoId:id})} label={id===gallery.coverId?"รูปปัจจุบันของแรงงาน":`รูปในคลังที่ ${i+1}`} lazy={i>1} />
+            <ImagePreview src={photoTransport?photoTransport.portrait(id):apiImage("portrait",{...ref,photoId:id})} label={id===gallery.coverId?"รูปปัจจุบันของแรงงาน":`รูปในคลังที่ ${i+1}`} lazy={i>1} />
             <figcaption className="mt-1 text-xs">{id===gallery.coverId?"รูปหลัก":`รูปในคลังที่ ${i+1}`}</figcaption>
           </figure>)}</div>
         </div>:<div className={photoFrame}>{w.hasPortrait?
             <button className={secondary} type="button" disabled={busy} onClick={()=>void perform(async()=>{
-              setGallery(await assessmentRequest<PortraitGallery>("gallery?"+new URLSearchParams(ref)));
+              setGallery(await (photoTransport?photoTransport.gallery():assessmentRequest<PortraitGallery>("gallery?"+new URLSearchParams(ref))));
             })}>เปิดรูปปัจจุบัน</button>:
             <p className="text-sm text-slate-600">ยังไม่มีรูปที่อนุมัติ</p>}</div>}
       </PhotoPanel>
       {canChange&&<PhotoPanel featured title="แนบรูปจากหน้าผู้ดูแล" description="รูปจะรออนุมัติในคิวรูปแรงงาน ไม่แทนรูปเดิมทันที">
-        <form onSubmit={upload} className="space-y-2">
+        {pending?<p role="status" className="text-sm text-amber-900">มีรูปชุดก่อนหน้ารอตรวจ เปิดข้อเสนอด้านล่างก่อนส่งรูปเพิ่ม</p>:<form onSubmit={upload} className="space-y-2">
           <AssessmentPhotoAttachments files={files} change={next=>{setFiles(next);setNote("");}} disabled={busy}
             buttonClass={secondary} firstPreviewAlt="ตัวอย่างไฟล์แนบจากเครื่อง" label={files.length?"แนบรูปเพิ่ม":"เลือกรูปจากเครื่อง"} onError={setError}/>
           <button className={primary+" w-full sm:w-auto"} disabled={busy||!files.length}>ส่งรูปเข้าคิวตรวจ</button>
-        </form>
+        </form>}
       </PhotoPanel>}
     </div>
     {canChange&&!codeOnly&&<section className="space-y-3 rounded-2xl border border-slate-200 p-4">
