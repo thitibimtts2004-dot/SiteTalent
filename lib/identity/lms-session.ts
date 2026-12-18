@@ -1,3 +1,4 @@
+import { lmsWorkloadStatusToken } from "./lms-workload-status";
 import { linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -82,14 +83,19 @@ export async function assessmentProjectActive(project:OpsProject & {lmsSourceId?
   const configured=links().find(link=>link.siteTalentId===project.id)?.lmsId;
   const id=configured??project.lmsSourceId;
   if (!id || !boundedId.test(id) || (configured&&project.lmsSourceId&&configured!==project.lmsSourceId)) return false;
-  const key=process.env.SITETALENT_LMS_PROJECT_STATUS_KEY;
-  if (!key || !/^[a-f0-9]{64}$/.test(key)) throw unavailable();
-  const stamp=String(Math.floor(Date.now()/1000));
-  const proof=stamp+"."+createHmac("sha256",Buffer.from(key,"hex"))
-    .update(["sitetalent-project-status-v1",stamp,id].join("\n")).digest("hex");
+  const headers:Record<string,string>={};
+  if(process.env.SITETALENT_LMS_PROJECT_STATUS_WORKLOAD_IDENTITY==="true"){
+    headers["x-sitetalent-workload-identity"]=await lmsWorkloadStatusToken().catch(()=>{throw unavailable()});
+  }else{
+    const key=process.env.SITETALENT_LMS_PROJECT_STATUS_KEY;
+    if (!key || !/^[a-f0-9]{64}$/.test(key)) throw unavailable();
+    const stamp=String(Math.floor(Date.now()/1000));
+    headers["x-sitetalent-project-proof"]=stamp+"."+createHmac("sha256",Buffer.from(key,"hex"))
+      .update(["sitetalent-project-status-v1",stamp,id].join("\n")).digest("hex");
+  }
   const request=post({id});
   const result=await json(endpoint(parallelLmsEnabled()?"workspace":"global")+"/api/auth/sitetalent/project-active",
-    {...request,headers:{...(request.headers as Record<string,string>),"x-sitetalent-project-proof":proof}},unavailable);
+    {...request,headers:{...(request.headers as Record<string,string>),...headers}},unavailable);
   if (typeof result.data?.active!=="boolean") throw unavailable();
   return result.data.active;
 }
