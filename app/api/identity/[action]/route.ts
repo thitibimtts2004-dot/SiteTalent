@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { lmsMode,localIdentityEnabled,lmsProjectCatalogEnabled } from "@/lib/identity/lms-mode";
 import { LMS_SESSION_SECONDS,grantLmsAccountProjects,makeLmsInvitation,recordLmsActivity,registerInLms,revokeLmsSession,signInLms,signInLmsWorkspace } from "@/lib/identity/lms-session";
-import { isWorkspaceToken,parallelLmsEnabled,workspaceLoginEnabled } from "@/lib/identity/lms-workspace";
+import { isWorkspaceToken,parallelLmsEnabled,workspaceLoginEnabled,lmsMasterCatalogEnabled } from "@/lib/identity/lms-workspace";
 import { loginDestination } from "@/lib/identity/login-navigation";
 import { readLoginIdentifier } from "@/lib/identity/login-identifier";
 import { OpsError } from "@/lib/ops-contract";
@@ -45,9 +45,10 @@ async function smallForm(request: NextRequest, limit=8192) {
 export async function POST(request:NextRequest,{params}:{params:Promise<{action:string}>}) {
   const {action}=await params;
   const isPasskey=passkeyActions.has(action);
-  const lms=lmsMode(), local=localIdentityEnabled();
-  if (!lms && !local) return new NextResponse(null,{status:503,headers:{"Cache-Control":"no-store"}});
-  if ((!local && (isPasskey || ["owner-setup","password","user-save"].includes(action))) ||
+  const lms=lmsMode(), local=localIdentityEnabled(), master=lmsMasterCatalogEnabled();
+  if ((!lms && !local) || (master&&!lms&&!parallelLmsEnabled())) return new NextResponse(null,{status:503,headers:{"Cache-Control":"no-store"}});
+  if ((master && (isPasskey || ["owner-setup","password","user-save","project-save"].includes(action))) ||
+      (!local && (isPasskey || ["owner-setup","password","user-save"].includes(action))) ||
       (!lms && !parallelLmsEnabled() && ["lms-invite","lms-project-grant"].includes(action))) return new NextResponse(null,{status:404,headers:{"Cache-Control":"no-store"}});
   if (!isPasskey && !Object.hasOwn(redirects,action)) return new NextResponse(null,{status:404});
   const rawOrigin=process.env.SITETALENT_AUTH_ORIGIN ?? request.nextUrl.origin;
@@ -123,7 +124,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
     }
     if (action==="login") {
       loginTarget=loginDestination(get("next"));
-      workspaceLogin=get("provider")==="lms"&&!lms;
+      workspaceLogin=(master||get("provider")==="lms")&&!lms;
       legacyLogin=!workspaceLogin&&parallelLmsEnabled();
       if (workspaceLogin && !workspaceLoginEnabled()) throw new OpsError(403,"ยังไม่เปิดใช้บัญชี LMS ใน SiteTalent");
       const identifier=readLoginIdentifier(form,lms||workspaceLogin);

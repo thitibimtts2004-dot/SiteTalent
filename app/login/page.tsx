@@ -1,5 +1,5 @@
 import { localIdentityEnabled,lmsMode } from "@/lib/identity/lms-mode";
-import { isWorkspaceToken,parallelLmsEnabled,workspaceLoginEnabled } from "@/lib/identity/lms-workspace";
+import { isWorkspaceToken,parallelLmsEnabled,workspaceLoginEnabled,lmsMasterCatalogEnabled } from "@/lib/identity/lms-workspace";
 import { readLmsOptions } from "@/lib/identity/lms-session";
 import { cookies } from "next/headers";
 import PasskeyControls from "@/lib/identity/PasskeyControls";
@@ -26,9 +26,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
   const actor=await currentActor();
   if (actor) redirect(actor.role==="ASSESSOR"?"/assess":destination);
   const lms=lmsMode(), local=localIdentityEnabled();
-  const workspace=workspaceLoginEnabled();
+  const workspace=workspaceLoginEnabled(), master=lmsMasterCatalogEnabled();
   const jar=await cookies();
-  const requestedWorkspace=!lms&&(status.provider==="lms" || (status.provider===undefined &&
+  const requestedWorkspace=!lms&&(master || status.provider==="lms" || (status.provider===undefined &&
     (status[IDLE_REASON.param]===IDLE_REASON.value
       ? isWorkspaceToken(jar.get(SESSION_COOKIE)?.value??"")
       : parallelLmsEnabled())));
@@ -56,8 +56,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
             <p className="mt-2 text-sm leading-relaxed text-slate-600">{(lms||workspaceLogin)?"ใช้บัญชี LMS เพื่อเข้า SiteTalent":requestedWorkspace?"ยังไม่เปิดให้ใช้บัญชี LMS ที่หน้านี้":local?"หน้านี้ใช้บัญชี SiteTalent เดิม ไม่ใช่รหัส LMS":"ยังไม่เปิดให้เข้าสู่ระบบ ติดต่อผู้ดูแล"}</p>
           </div>
           <Feedback error={status.error} notice={status.notice} />
-          {workspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href={requestedWorkspace?`/login?provider=legacy${switchQuery}`:`/login?provider=lms${switchQuery}`}>{requestedWorkspace?"ใช้บัญชี SiteTalent เดิม":"ใช้บัญชี LMS"}</Link>}
-          {!workspace&&requestedWorkspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href="/login">กลับไปใช้บัญชี SiteTalent เดิม</Link>}
+          {workspace&&!master&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href={requestedWorkspace?`/login?provider=legacy${switchQuery}`:`/login?provider=lms${switchQuery}`}>{requestedWorkspace?"ใช้บัญชี SiteTalent เดิม":"ใช้บัญชี LMS"}</Link>}
+          {!workspace&&!master&&requestedWorkspace&&<Link className="mb-4 text-sm font-semibold text-violet-800 underline" href="/login">กลับไปใช้บัญชี SiteTalent เดิม</Link>}
           {local&&!requestedWorkspace&&<PasskeyControls mode="login" remembered={remembered} destination={destination} />}
           {(!requestedWorkspace||workspaceLogin)&&<form action="/api/identity/login" method="post" className="space-y-4">
             {workspaceLogin&&<input type="hidden" name="provider" value="lms" />}
@@ -70,7 +70,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
               <label htmlFor="login-password" className="mb-1.5 block text-sm font-semibold text-slate-800">รหัสผ่าน</label>
               <input id="login-password" className={formInput} name="password" type="password" autoComplete="current-password" maxLength={256} required />
             </div>
-            <button className="min-h-12 w-full rounded-xl bg-violet-700 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700" type="submit" disabled={!lms&&!local}>เข้าสู่ระบบ</button>
+            <button className="min-h-12 w-full rounded-xl bg-violet-700 px-4 py-3 text-base font-semibold text-white transition hover:bg-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700" type="submit" disabled={!lms&&!workspaceLogin&&!local}>เข้าสู่ระบบ</button>
           </form>}
           {((local&&!requestedWorkspace&&!parallelLmsEnabled())||(lms||workspaceLogin)&&opts?.registration)&&<div className="mt-5 flex flex-wrap items-baseline gap-x-2 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-600">
             <span>ยังไม่มีบัญชี?</span>
