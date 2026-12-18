@@ -6,7 +6,7 @@ import { LMS_PROJECT_ACTIVE,parseLmsProjects,type LinkedLmsProject } from "./lms
 type SiteLink={lmsId:string;siteTalentId:string};
 type Mirror=OpsProject&{lmsSourceId?:string;lmsSourceRevision?:string};
 const masterIdPrefix="lms-project-";
-const key=(id:string)=>masterIdPrefix+createHash("sha256").update(id).digest("hex");
+export const canonicalSiteTalentProjectId=(id:string)=>masterIdPrefix+createHash("sha256").update(id).digest("hex");
 const unavailable=()=>new OpsError(503,"ตรวจสอบทะเบียนโครงการ LMS ไม่ได้ กรุณาลองใหม่");
 
 export function linkCanonicalCatalog(value:unknown, established:readonly SiteLink[]):LinkedLmsProject[] {
@@ -17,7 +17,7 @@ export function linkCanonicalCatalog(value:unknown, established:readonly SiteLin
   for (const row of value) {
     if (!row || typeof row.id!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id)) throw unavailable();
     const old=configured.get(row.id);
-    const target=old??key(row.id);
+    const target=old??canonicalSiteTalentProjectId(row.id);
     if (!old&&protectedIds.has(target)) throw unavailable();
     mapped.push({lmsId:row.id,siteTalentId:target});
   }
