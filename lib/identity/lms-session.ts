@@ -1,6 +1,6 @@
 import { linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
 import { isOpsMemoryMode, opsStore } from "../ops-db";
 import { ACTIVITY_MAX_AGE_MS, ACTIVITY_WRITE_MS, SESSION_IDLE_MS, type IdleState } from "./idle-config";
@@ -75,6 +75,24 @@ async function scope(idToken:string,access:Access="global"): Promise<Scope> {
   return raw;
 }
 const masterCatalogMode=()=>lmsMode()&&process.env.SITETALENT_LMS_MASTER_CATALOG_ENABLED==="true";
+/** A guest can still submit without an LMS login, but only while LMS confirms its current project. */
+export async function assessmentProjectActive(project:OpsProject & {lmsSourceId?:string}) {
+  if (!masterCatalogMode()) return project.active;
+  const configured=links().find(link=>link.siteTalentId===project.id)?.lmsId;
+  const id=configured??project.lmsSourceId;
+  if (!id || !boundedId.test(id) || (configured&&project.lmsSourceId&&configured!==project.lmsSourceId)) return false;
+  const key=process.env.SITETALENT_LMS_PROJECT_STATUS_KEY;
+  if (!key || !/^[a-f0-9]{64}$/.test(key)) throw unavailable();
+  const stamp=String(Math.floor(Date.now()/1000));
+  const proof=stamp+"."+createHmac("sha256",Buffer.from(key,"hex"))
+    .update(["sitetalent-project-status-v1",stamp,id].join("\n")).digest("hex");
+  const request=post({id});
+  const result=await json(endpoint("global")+"/api/auth/sitetalent/project-active",
+    {...request,headers:{...(request.headers as Record<string,string>),"x-sitetalent-project-proof":proof}},unavailable);
+  if (typeof result.data?.active!=="boolean") throw unavailable();
+  return result.data.active;
+}
+
 async function actorFor(idToken:string, store:Store, expectedUid?:string, parallel=false) {
   const access=parallel?"workspace":"global";
   const info=await scope(idToken,access);
