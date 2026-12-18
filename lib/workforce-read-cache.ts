@@ -59,6 +59,13 @@ export function createWorkforceReadCache<T>(
       pending.set(key, { task, ctl });
       return task;
     },
+    // Merge a server-confirmed change without extending the freshness of other rows.
+    update(key: string, mutate: (snapshot: T) => T) {
+      const entry=results.get(key);
+      if (!entry) return;
+      if (entry.expires <= now()) {results.delete(key);return;}
+      results.set(key,{value:mutate(entry.value),expires:entry.expires});
+    },
     invalidate(keys: Iterable<string>) {
       for (const key of keys) {
         results.delete(key);

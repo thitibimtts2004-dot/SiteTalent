@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createWorkforceReadCache, workforceReadAction } from "@/lib/workforce-read-cache";
+import type { LmsCompanyWorker } from "@/lib/lms-company-roster";
 import CompanyLmsRoster from "./company-lms-roster";
 import AppDialog from "@/components/AppDialog";
 import AddWorkersMenu from "./add-workers-menu";
@@ -65,6 +66,8 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
   const [search,setSearch]=useState("");
   const freshAction=useRef<string|null>(null);
   const [readCache]=useState(() => createWorkforceReadCache<ReadValue>());
+  const [companyCache]=useState(() => createWorkforceReadCache<LmsCompanyWorker[]>());
+  const [companyRevision,setCompanyRevision]=useState(0);
   const [snapshot,setSnapshot]=useState<{action:string;value:ReadValue}|null>(null);
   const [pageTrail,setPageTrail]=useState<string[]>([""]);
   const [dialog,setDialog]=useState<Dialog|null>(null);
@@ -114,6 +117,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
   const workers=useMemo(() => tab==="TRANSFERS" ? [] : (records as Worker[] | undefined) ?? [], [tab,records]);
   const orders=tab==="TRANSFERS" ? (records as Transfer[] | undefined) ?? [] : [];
   const refresh=()=>{
+    if(useLmsCompanyRoster){companyCache.invalidate([projectId]);setCompanyRevision(n=>n+1);return;}
     freshAction.current=allProjects?null:loadAction;
     readCache.clear(); setSnapshot(null); setLoading(Boolean(loadAction));
     if(allProjects)setPageTrail([""]);
@@ -136,12 +140,12 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
     try{return await request<T>(action,opt);}
     catch(error){
       if(error instanceof WorkforceApiError && (error.status===401 || error.status===403)){
-        readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);
+        companyCache.clear();readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);
         setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);setSkills({});setImportMode(null);setFile(null);setLoading(false);
       }
       throw error;
     }
-  },[readCache]);
+  },[readCache,companyCache]);
   const loadArchive=useCallback((cursor:string|null,signal:AbortSignal)=>{
     const params=new URLSearchParams({kind:category,...(allProjects?{scope:"all"}:{projectId})});
     if(cursor)params.set("cursor",cursor);
@@ -155,18 +159,18 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
     } finally {setBusy(false);}
   };
   useEffect(() => {
-    const discard=()=>{readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);setSkills({});setImportMode(null);setFile(null);};
+    const discard=()=>{companyCache.clear();readCache.clear();setSnapshot(null);setHistory([]);setPreview(null);setDialog(null);setAddPortrait(null);setDecision(null);setGroupOpen(false);setGroupRoster(null);setSkills({});setImportMode(null);setFile(null);};
     // A normal sign-out/full navigation discards private data; do not reuse a
     // history-restored page after a browser back/forward-cache transition.
     const onRestore=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};
     window.addEventListener("pagehide",discard);
     window.addEventListener("pageshow",onRestore);
     return ()=>{
-      readCache.clear();
+      companyCache.clear();readCache.clear();
       window.removeEventListener("pagehide",discard);
       window.removeEventListener("pageshow",onRestore);
     };
-  },[readCache]);
+  },[readCache,companyCache]);
   useEffect(() => {
     if (!loadAction) {setLoading(false);return;}
     const fresh=freshAction.current===loadAction;
@@ -386,7 +390,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
         </div>
         {workforceTabs.map(kind=><div key={kind} role="tabpanel" id={panelId(kind)} aria-labelledby={tabId(kind)}
           hidden={tab!==kind} tabIndex={0} className="space-y-4 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600">
-        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster companyName={companyName} photoTools={assessmentTools} key={projectId} projectId={projectId} revision={revision} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
+        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster companyName={companyName} photoTools={assessmentTools} key={projectId} projectId={projectId} revision={companyRevision} cache={companyCache} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
