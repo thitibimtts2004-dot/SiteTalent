@@ -1,6 +1,6 @@
 import { parseLmsCompanyRoster } from "../lms-company-roster";
 import { lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken } from "./lms-workload-status";
-import { linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
+import { canonicalSiteTalentProjectId,linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { OpsError, type OpsActor, type OpsProject } from "../ops-contract";
@@ -101,6 +101,16 @@ export async function assessmentProjectActive(project:OpsProject & {lmsSourceId?
   return result.data.active;
 }
 
+async function scopedPrincipal(idToken:string,info:Scope,mapped:readonly Link[]) {
+  const principal=await lmsPrincipal(idToken,{
+    async verifyIdToken() { return {uid:info.uid,aud:info.aud,iss:info.iss}; }, // only the LMS Admin SDK result
+    async loadProfile(uid) {return uid===info.uid ? {id:uid,isActive:true,roleId:info.roleId,projectLocationIds:info.projectLocationIds}:null;},
+  },mapped,(process.env.SITETALENT_LMS_OWNER_UIDS??"").split(",").map(s=>s.trim())).catch(() => {throw userError();});
+  if (principal.role==="GOD" && !(process.env.SITETALENT_LMS_GOD_UIDS??"").split(",").map(s=>s.trim()).includes(principal.uid))
+    throw userError();
+  return principal;
+}
+
 async function actorFor(idToken:string, store:Store, expectedUid?:string, parallel=false) {
   const access=parallel?"workspace":"global";
   const info=await scope(idToken,access);
@@ -111,12 +121,7 @@ async function actorFor(idToken:string, store:Store, expectedUid?:string, parall
   const masterCatalog=master?linkCanonicalCatalog((await json(endpoint(access)+"/api/auth/sitetalent/projects/query",
     post({visibility:"master"},idToken))).data?.projects,established):undefined;
   const mapped=masterCatalog?masterCatalog.map(p=>({lmsId:p.id,siteTalentId:p.siteTalentId})):established;
-  const principal=await lmsPrincipal(idToken,{
-    async verifyIdToken() { return {uid:info.uid,aud:info.aud,iss:info.iss}; }, // only the LMS Admin SDK result
-    async loadProfile(uid) {return uid===info.uid ? {id:uid,isActive:true,roleId:info.roleId,projectLocationIds:info.projectLocationIds}:null;},
-  },mapped,(process.env.SITETALENT_LMS_OWNER_UIDS??"").split(",").map(s=>s.trim())).catch(() => {throw userError();});
-  if (principal.role==="GOD" && !(process.env.SITETALENT_LMS_GOD_UIDS??"").split(",").map(s=>s.trim()).includes(principal.uid))
-    throw userError();
+  const principal=await scopedPrincipal(idToken,info,mapped);
   let catalog=masterCatalog;
   if (masterCatalog) await projectRoutingMirrors(store,masterCatalog,established);
   const active = masterCatalog
@@ -297,9 +302,47 @@ export async function getLmsDepartmentProjects(token:string,store=opsStore()) {
   return {actor:session.actor,idle:session.idle,code:session.departmentCode,defaultProjectId:session.defaultProjectId,projects};
 }
 
+/** Read exactly one existing routing link. LMS still independently checks the
+ * live identity, assignment and active project before returning roster rows. */
+async function readExactCompanyRoster(token:string,projectId:string,store:Store) {
+  const denied=()=>new OpsError(403,"ไม่มีสิทธิ์ดูทะเบียนแรงงานบริษัทในโครงการนี้");
+  const workspace=isWorkspaceToken(token);
+  if (workspace ? !workspaceLoginEnabled() || !parallelLmsEnabled() : !lmsMode()) throw denied();
+  const binding=parallelBinding();
+  const valid=await load(token,store,Date.now());
+  if (!valid || (workspace ? (!binding || valid.s.workspaceBinding!==binding) : Boolean(valid.s.workspaceBinding))) throw denied();
+  const access=workspace?"workspace":"global";
+  const idToken=valid.s.idToken;
+  const info=await scope(idToken,access);
+  if (info.uid!==valid.s.uid || info.roleId==="FM") throw denied();
+  const mirror=await store.get<OpsProject & {lmsSourceId?:string}>("projects",projectId);
+  const mapped=links();
+  const canonicalId=mirror?.lmsSourceId;
+  if (mirror?.id!==projectId || !mirror.active || !canonicalId ||
+      !boundedId.test(canonicalId) || /^__.*__$/.test(canonicalId)) throw denied();
+  const configured=mapped.find(row=>row.lmsId===canonicalId)?.siteTalentId;
+  const protectedLink=mapped.find(row=>row.siteTalentId===projectId);
+  if ((protectedLink && protectedLink.lmsId!==canonicalId) ||
+      (configured??canonicalSiteTalentProjectId(canonicalId))!==projectId) throw denied();
+  const principal=await scopedPrincipal(idToken,info,[{lmsId:canonicalId,siteTalentId:projectId}]);
+  if (!principal.projectIds.includes(projectId) || principal.role==="FM") throw denied();
+
+  const data=(await json(endpoint(access)+"/api/auth/sitetalent/company-roster/query",
+    post({projectId:canonicalId},idToken),denied)).data;
+  // Do not deliver rows if the SiteTalent session was removed during the LMS call.
+  const current=await load(token,store,Date.now());
+  if (!current || current.s.uid!==valid.s.uid || current.s.activityId!==valid.s.activityId ||
+      current.s.idToken!==idToken || current.s.workspaceBinding!==valid.s.workspaceBinding ||
+      !masterCatalogMode() || (workspace&&parallelBinding()!==binding)) throw denied();
+  return parseLmsCompanyRoster(data?.workers,mapped,[projectId],projectId);
+}
+
 /** Company roster is read through the canonical LMS API; no SiteTalent roster writes or fallback. */
 export async function getLmsCompanyRoster(token:string,projectId:string|null,store=opsStore()) {
   if (!masterCatalogMode()) throw new OpsError(404,"ยังไม่เปิดทะเบียนแรงงานบริษัทจาก LMS");
+  if (projectId!==null && process.env.SITETALENT_LMS_EXACT_COMPANY_ROSTER_ENABLED==="true") {
+    return readExactCompanyRoster(token,projectId,store);
+  }
   const session=await getLmsSession(token,store);
   if (!session || session.actor.role==="ASSESSOR") throw new OpsError(403,"ไม่มีสิทธิ์ดูทะเบียนแรงงานบริษัท");
   if (projectId===null && session.actor.role!=="ORG_ADMIN") throw new OpsError(403,"ไม่มีสิทธิ์ดูทุกโครงการ");
