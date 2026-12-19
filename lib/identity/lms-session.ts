@@ -1,3 +1,4 @@
+import { bindLmsRosterWire, type RosterCursor } from "../company-roster-device-cache";
 import { parseLmsCompanyRoster } from "../lms-company-roster";
 import { lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken } from "./lms-workload-status";
 import { canonicalSiteTalentProjectId,linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
@@ -304,7 +305,7 @@ export async function getLmsDepartmentProjects(token:string,store=opsStore()) {
 
 /** Read exactly one existing routing link. LMS still independently checks the
  * live identity, assignment and active project before returning roster rows. */
-async function readExactCompanyRoster(token:string,projectId:string,store:Store) {
+async function readExactCompanyRoster(token:string,projectId:string,store:Store,sync?:{cursor:RosterCursor|null}) {
   const denied=()=>new OpsError(403,"ไม่มีสิทธิ์ดูทะเบียนแรงงานบริษัทในโครงการนี้");
   const workspace=isWorkspaceToken(token);
   if (workspace ? !workspaceLoginEnabled() || !parallelLmsEnabled() : !lmsMode()) throw denied();
@@ -327,21 +328,30 @@ async function readExactCompanyRoster(token:string,projectId:string,store:Store)
   const principal=await scopedPrincipal(idToken,info,[{lmsId:canonicalId,siteTalentId:projectId}]);
   if (!principal.projectIds.includes(projectId) || principal.role==="FM") throw denied();
 
-  const data=(await json(endpoint(access)+"/api/auth/sitetalent/company-roster/query",
-    post({projectId:canonicalId},idToken),denied)).data;
+  const useSync=Boolean(sync&&process.env.SITETALENT_LMS_AUTHORITATIVE_ROSTER_SYNC==="true");
+  const data=(await json(endpoint(access)+"/api/auth/sitetalent/company-roster/"+(useSync?"sync":"query"),
+    post(useSync?{projectId:canonicalId,cursor:sync!.cursor}:{projectId:canonicalId},idToken),denied)).data;
   // Do not deliver rows if the SiteTalent session was removed during the LMS call.
   const current=await load(token,store,Date.now());
   if (!current || current.s.uid!==valid.s.uid || current.s.activityId!==valid.s.activityId ||
       current.s.idToken!==idToken || current.s.workspaceBinding!==valid.s.workspaceBinding ||
       !masterCatalogMode() || (workspace&&parallelBinding()!==binding)) throw denied();
-  return parseLmsCompanyRoster(data?.workers,mapped,[projectId],projectId);
+  const account=`lms_${principal.uid}`;
+  const wireScope={account,projectId};
+  if(useSync){
+    try { return bindLmsRosterWire(data,wireScope,canonicalId); }
+    catch { throw new OpsError(503,"ข้อมูลทะเบียนแรงงานบริษัทจาก LMS ไม่พร้อม"); }
+  }
+  return {kind:"live" as const,scope:wireScope,workers:parseLmsCompanyRoster(data?.workers,mapped,[projectId],projectId)};
 }
 
 /** Company roster is read through the canonical LMS API; no SiteTalent roster writes or fallback. */
 export async function getLmsCompanyRoster(token:string,projectId:string|null,store=opsStore()) {
   if (!masterCatalogMode()) throw new OpsError(404,"ยังไม่เปิดทะเบียนแรงงานบริษัทจาก LMS");
   if (projectId!==null && process.env.SITETALENT_LMS_EXACT_COMPANY_ROSTER_ENABLED==="true") {
-    return readExactCompanyRoster(token,projectId,store);
+    const result=await readExactCompanyRoster(token,projectId,store);
+    if(result.kind!=="live")throw unavailable();
+    return result.workers;
   }
   const session=await getLmsSession(token,store);
   if (!session || session.actor.role==="ASSESSOR") throw new OpsError(403,"ไม่มีสิทธิ์ดูทะเบียนแรงงานบริษัท");
@@ -361,6 +371,13 @@ export async function getLmsCompanyRoster(token:string,projectId:string|null,sto
     post({projectId:canonicalId},valid.s.idToken),()=>new OpsError(503,"อ่านทะเบียนแรงงานบริษัทจาก LMS ไม่ได้ กรุณาเลือกโครงการเดียวหรือลองใหม่"))).data;
   if (!idle(valid.s,Date.now()) || !masterCatalogMode() || (workspace&&parallelBinding()!==binding)) throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
   return parseLmsCompanyRoster(data?.workers, mapped, session.actor.projectIds, projectId);
+}
+
+/** Legacy reads are unchanged. The independent LMS bridge flag is off by default. */
+export async function readAuthorizedCompanyRosterPilot(token:string,projectId:string,cursor:RosterCursor|null,store=opsStore()) {
+  if (!masterCatalogMode() || process.env.SITETALENT_DURABLE_COMPANY_ROSTER_PILOT!=="true" ||
+    process.env.SITETALENT_LMS_EXACT_COMPANY_ROSTER_ENABLED!=="true") throw new OpsError(404,"ยังไม่เปิดแคชทะเบียนแรงงานบริษัท");
+  return readExactCompanyRoster(token,projectId,store,{cursor});
 }
 
 export async function requestLmsCompanyPhotos(token:string,projectId:string,workerId:string,action:string, fields:Record<string,unknown>={},store=opsStore()) {

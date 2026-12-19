@@ -10,6 +10,7 @@ import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/a
 import { companyLmsHandoff } from "@/lib/workforce/company-native-lms";
 import { workerCompanyName } from "@/lib/assessment/photo-stage";
 import Operations from "./ui";
+import { rosterPilotProjects } from "@/lib/company-roster-device-cache";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +26,7 @@ export default async function OperationsPage() {
   const managed = active.filter((p) => canAccessProject(actor,p.id)&&(!session.projectDisplays||actor.projectIds.includes(p.id))).map(({ id, name, legacySiteName }) => ({
     id, name, hasLegacy: Boolean(legacySiteName),
   }));
+  const pilotProjects=actor.projectScope==="LMS_MAPPED"?rosterPilotProjects().filter(id=>managed.some(project=>project.id===id)):[];
   return (
     <WorkspaceShell actor={actor} idle={idle}>
     <div className="mx-auto w-full max-w-7xl space-y-5 px-4 py-5 sm:px-7">
@@ -37,7 +39,7 @@ export default async function OperationsPage() {
         {assessmentEnabled()&&<Link href="/assess" prefetch={false}
           className="inline-flex min-h-11 items-center rounded-xl border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700">เสนอประเมินทักษะแรงงาน</Link>}
       </header>
-      <Operations key={JSON.stringify([actor.id, actor.role, session.defaultProjectId, managed.map(p=>p.id).sort()])} projects={options} managed={managed} defaultProjectId={session.defaultProjectId} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyRosterFromLms={lmsMasterCatalogEnabled()} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
+      <Operations key={JSON.stringify([actor.id, actor.role, session.defaultProjectId, managed.map(p=>p.id).sort()])} projects={options} managed={managed} defaultProjectId={session.defaultProjectId} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyRosterFromLms={lmsMasterCatalogEnabled()} companyCacheAccount={pilotProjects.length?actor.id:undefined} companyCacheProjects={pilotProjects} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
     </div>
     </WorkspaceShell>
   );

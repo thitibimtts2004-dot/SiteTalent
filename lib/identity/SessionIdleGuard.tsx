@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { browserRosterStorage, clearRosterDeviceOnLogout, sweepExpiredRosterStorage } from "../company-roster-device-cache";
 import { ACTIVITY_MAX_AGE_MS, IDLE_REASON, type IdleState } from "./idle-config";
 
 const SHARED_KEY = "sitetalent:session-activity:v1";
@@ -22,7 +23,7 @@ function readShared(id: string): Shared | null {
   }
 }
 
-export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
+export default function SessionIdleGuard({ initial, rosterPilot=false }: { initial: IdleState; rosterPilot?:boolean }) {
   const [expired, setExpired] = useState(false);
   const { activityId, checkedAt, idleExpiresAt, nextWriteAt } = initial;
   useEffect(() => {
@@ -53,6 +54,7 @@ export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
       if (leaving || disposed) return;
       leaving = true;
       setExpired(true);
+      clearRosterDeviceOnLogout(rosterPilot);
       if (pendingTouch?.id === activityId) pendingTouch = null;
       // Hard navigation drops private client data and does not revoke a different live tab.
       window.location.replace(`/login?${new URLSearchParams({ [IDLE_REASON.param]:IDLE_REASON.value })}`);
@@ -114,6 +116,11 @@ export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
       }
     }
 
+    function onSessionSubmit(event:Event) {
+      if(event.target instanceof HTMLFormElement&&new URL(event.target.action,window.location.href).pathname==="/api/identity/logout")
+        clearRosterDeviceOnLogout(rosterPilot);
+    }
+    window.addEventListener("submit",onSessionSubmit,{capture:true});
     function onInput(event: Event) {
       if (!event.isTrusted || document.visibilityState !== "visible" || leaving) return;
       checkDeadline();
@@ -131,6 +138,7 @@ export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
     window.addEventListener("focus", onWake);
     window.addEventListener("pageshow", onWake);
     window.addEventListener("storage", onWake);
+    if(rosterPilot)sweepExpiredRosterStorage(browserRosterStorage());
     syncShared();
     publish();
     onWake();
@@ -140,12 +148,13 @@ export default function SessionIdleGuard({ initial }: { initial: IdleState }) {
       window.clearTimeout(expireTimer);
       window.clearTimeout(writeTimer);
       for (const type of inputs) window.removeEventListener(type, onInput, { capture:true });
+      window.removeEventListener("submit",onSessionSubmit,{capture:true});
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
       window.removeEventListener("pageshow", onWake);
       window.removeEventListener("storage", onWake);
     };
-  }, [activityId, checkedAt, idleExpiresAt, nextWriteAt]);
+  }, [activityId, checkedAt, idleExpiresAt, nextWriteAt, rosterPilot]);
 
   return expired ? (
     <div role="alert" aria-live="assertive" style={{ position:"fixed", inset:0, zIndex:1000, background:"#f8fafc" }} className="grid place-items-center p-6 text-center">
