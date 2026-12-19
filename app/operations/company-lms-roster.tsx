@@ -5,14 +5,18 @@ import type { LmsCompanyWorker } from "@/lib/lms-company-roster";
 
 import WorkerCard from "./worker-card";
 import CompanyPhotoDialog, { companyPhotoImage } from "./company-photo-dialog";
+import { useCompanyRosterPilot } from "./use-company-roster-pilot";
 
-export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, cache: suppliedCache }:{
-  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
+export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, cacheAccount, cache: suppliedCache }:{
+  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;cacheAccount?:string;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
 }) {
   const [localCache]=useState(()=>createWorkforceReadCache<LmsCompanyWorker[]>());
   const cache=suppliedCache??localCache;
-  const [rows,setRows]=useState<LmsCompanyWorker[]|null>(()=>cache.peek(projectId)??null);
-  const [error,setError]=useState("");
+  const pilot=useCompanyRosterPilot(cacheAccount,projectId,revision);
+  const [legacyRows,setRows]=useState<LmsCompanyWorker[]|null>(()=>pilot.enabled?null:cache.peek(projectId)??null);
+  const [legacyError,setError]=useState("");
+  const rows=pilot.enabled?pilot.rows:legacyRows;
+  const error=pilot.enabled?pilot.error:legacyError;
   const [search,setSearch]=useState("");
   const [inactive,setInactive]=useState(false);
   const [opened,setOpened]=useState<LmsCompanyWorker|null>(null);
@@ -21,14 +25,15 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
     const patch=(current:LmsCompanyWorker[])=>current.map(w=>w.id===openedId&&
       ((w.portraitVersion??"")!==portraitVersion||!!w.photoPending!==pending)?
       {...w,portraitVersion,photoPending:pending?true as const:undefined}:w);
+    if(pilot.enabled){pilot.setPortraits(patch);return;}
     cache.update(projectId,patch);
     // An already cached aggregate and an already cached exact view can coexist.
     // Update only the same canonical worker in either view.
     if (opened?.projectId) for(const key of new Set(["*",opened.projectId])) if(key!==projectId) cache.update(key,patch);
     setRows(current=>current?patch(current):null);
-  },[cache,projectId,openedId,opened?.projectId]);
+  },[cache,projectId,openedId,opened?.projectId,pilot.enabled,pilot.setPortraits]);
   useEffect(()=>{
-    if(!projectId)return;
+    if(!projectId||pilot.enabled)return;
     let mounted=true;
     const cached=cache.peek(projectId);
     setRows(cached??null);setError("");
@@ -45,7 +50,8 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
       if(mounted&&e?.name!=="AbortError"){setRows(null);setOpened(null);setError(e instanceof Error?e.message:"อ่านทะเบียนจาก LMS ไม่ได้");}
     });
     return ()=>{mounted=false;};
-  },[cache,projectId,revision]);
+  },[cache,projectId,revision,pilot.enabled]);
+  useEffect(()=>{if(pilot.enabled&&pilot.rows===null)setOpened(null);},[pilot.enabled,pilot.rows]);
   useEffect(()=>{
     const discard=()=>{cache.clear();setRows(null);setOpened(null);};
     window.addEventListener("pagehide",discard);
@@ -65,6 +71,10 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
       <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={inactive} onChange={e=>setInactive(e.target.checked)}/> รวมรายชื่อไม่ใช้งาน</label>
       {photoTools&&<label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={pendingOnly} onChange={e=>setPendingOnly(e.target.checked)}/> เฉพาะรูปที่รอตรวจ</label>}
     </div>
+    {pilot.enabled&&pilot.trustControl&&<label className="flex min-h-11 items-center gap-2 text-sm text-slate-700">
+      <input type="checkbox" checked={pilot.trusted} onChange={event=>pilot.setTrusted(event.target.checked)}/>
+      เครื่องส่วนตัว: อนุญาตให้ใช้แคชทะเบียนอายุไม่เกิน 24 ชั่วโมง
+    </label>}
     {error?<p role="alert" className="text-sm text-rose-800">{error}</p>:rows===null?<p role="status" className="text-sm">กำลังอ่านทะเบียนจาก LMS…</p>:<>
       <p role="status" className="text-sm text-slate-700">{visible.length? "แสดง "+visible.length.toLocaleString("th-TH")+" รายชื่อ" : "ไม่พบรายชื่อตามโครงการหรือตัวกรองที่เลือก"}</p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{visible.map(w=><WorkerCard key={w.id} companyName={companyName}
@@ -74,6 +84,6 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
         photoPending={w.photoPending} onPortrait={photoTools?()=>setOpened(w):undefined}
         portraitSrc={companyPhotoImage("cover",w,{v:w.portraitVersion??""})}/>)}</div>
     </>}
-    {opened&&<CompanyPhotoDialog worker={opened} companyName={companyName} close={()=>setOpened(null)} updated={updateVersion}/>}
+    {opened&&(!pilot.enabled||pilot.rows?.some(w=>w.id===opened.id))&&<CompanyPhotoDialog worker={opened} companyName={companyName} close={()=>setOpened(null)} updated={updateVersion}/>}
   </section>;
 }
