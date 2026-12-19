@@ -32,6 +32,8 @@ scope = {"account": account, "projectId": site}
 cursor = {"generation": "g1", "revision": 1}
 worker = {"id": "qa-P001", "projectId": site, "code": "SYN-P001", "name": names["P001"], "position": "Synthetic", "active": True}
 test_photo = "never-store-this-photo-state"
+photo_only = os.environ.get("QA_COMPANY_PHOTO_ONLY")
+assert photo_only in (None, "off", "on")
 
 def digest(rows):
     canonical = [[w["id"],w["code"],w["name"],w["position"],w["active"]] for w in sorted(rows,key=lambda w:w["id"])]
@@ -89,7 +91,7 @@ with ExitStack() as cleanup:
     lms_base=f"http://127.0.0.1:{lms.server_port}"
     env={k:v for k,v in os.environ.items() if not (k.startswith(("SITETALENT_","NEXT_PUBLIC_","FIREBASE","GOOGLE_")) or k=="K_SERVICE")}
     env.update(SITETALENT_OPS_TEST_MODE="memory",SITETALENT_IDENTITY_MODE="lms",SITETALENT_LMS_MASTER_CATALOG_ENABLED="true",
-        SITETALENT_LMS_EXACT_COMPANY_ROSTER_ENABLED="true",SITETALENT_DURABLE_COMPANY_ROSTER_PILOT="true",SITETALENT_DURABLE_COMPANY_ROSTER_PROJECTS=site+","+other,
+        SITETALENT_LMS_EXACT_COMPANY_ROSTER_ENABLED="true",SITETALENT_DURABLE_COMPANY_ROSTER_PILOT="false" if photo_only=="off" else "true",SITETALENT_DURABLE_COMPANY_ROSTER_PROJECTS=site+","+other,
         SITETALENT_LMS_ORIGIN=lms_base,SITETALENT_LMS_AUTH_EMULATOR_ORIGIN=lms_base,SITETALENT_LMS_FIREBASE_WEB_KEY="synthetic_key",
         SITETALENT_LMS_PROJECT_MAP=json.dumps([{"lmsId":"P001","siteTalentId":site},{"lmsId":"P002","siteTalentId":other}]),
         SITETALENT_AUTH_ORIGIN=base,NEXT_TELEMETRY_DISABLED="1")
@@ -110,7 +112,7 @@ with ExitStack() as cleanup:
         browser=pw.chromium.launch(executable_path=os.environ.get("CHROME_EXEC","/usr/bin/chromium"),headless=True,args=["--no-sandbox"])
         context=browser.new_context()
         url=base+"/api/company-roster/sync"
-        assert context.request.post(url,data={"projectId":site,"cursor":None},timeout=120000).status==401
+        assert context.request.post(url,data={"projectId":site,"cursor":None},timeout=120000).status==(404 if photo_only=="off" else 401)
         auth=context.request.post(base+"/api/identity/login",data=urlencode({"username":"synthetic","password":"local-fixture"}),
             headers={"Origin":base,"Content-Type":"application/x-www-form-urlencoded"},max_redirects=0,timeout=120000)
         assert auth.status==303 and auth.headers["location"]==base+"/operations", auth.headers
@@ -118,6 +120,32 @@ with ExitStack() as cleanup:
         page.set_default_timeout(15000)
         page.goto(base+"/operations",timeout=120000)
         expect(page.get_by_text(names["P001"],exact=True)).to_be_visible(timeout=120000)
+        if photo_only:
+            asked=[]
+            def details(route):
+                query=urlsplit(route.request.url).query
+                assert "workerId=qa-P001" in query and "projectId=site-a" in query, query
+                asked.append(query)
+                if len(asked)>12: # Keep a failing regression bounded.
+                    route.abort()
+                else:
+                    route.fulfill(json={"gallery":{"ids":[],"coverId":"","version":"new-photo-version"},"pending":None})
+            context.route("**/api/assessment/company-details?*", details)
+            context.route("**/api/assessment/company-cover?*", lambda route:route.fulfill(status=404))
+            expect(page.get_by_label("เครื่องส่วนตัว",exact=False)).to_have_count(0 if photo_only=="off" else 1)
+            opening=page.get_by_role("button",name="เปิดจัดการรูปแรงงาน "+names["P001"])
+            for expected in (1,2):
+                opening.click()
+                dialog=page.get_by_role("dialog",name="จัดการรูปแรงงาน")
+                expect(dialog.get_by_text("แนบรูปจากหน้าผู้ดูแล")).to_be_visible()
+                # Give any render-triggered repeated request time to be observed.
+                page.wait_for_timeout(900)
+                assert len(asked)==expected, f"pilot {photo_only}: expected {expected} details requests; got {len(asked)}"
+                dialog.get_by_role("button",name="ปิด",exact=True).click()
+                expect(dialog).to_have_count(0)
+            print(f"PASS: pilot {photo_only}, one company-details request per photo dialog open, including a changed portrait followed by unchanged metadata.")
+            browser.close()
+            raise SystemExit(0)
         fallback=context.request.post(url,data={"projectId":site,"cursor":cursor})
         assert fallback.status==200 and fallback.json()["kind"]=="live"
         assert fallback.headers["cache-control"]=="private, no-store"

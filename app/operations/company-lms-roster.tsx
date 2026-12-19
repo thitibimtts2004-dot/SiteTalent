@@ -22,9 +22,15 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
   const [opened,setOpened]=useState<LmsCompanyWorker|null>(null);
   const openedId=opened?.id;
   const updateVersion=useCallback((portraitVersion:string,pending:boolean)=>{
-    const patch=(current:LmsCompanyWorker[])=>current.map(w=>w.id===openedId&&
-      ((w.portraitVersion??"")!==portraitVersion||!!w.photoPending!==pending)?
-      {...w,portraitVersion,photoPending:pending?true as const:undefined}:w);
+    const patch=(current:LmsCompanyWorker[])=>{
+      const i=current.findIndex(w=>w.id===openedId);
+      if(i<0)return current;
+      const worker=current[i];
+      if((worker.portraitVersion??"")===portraitVersion&&!!worker.photoPending===pending)return current;
+      const rows=current.slice();
+      rows[i]={...worker,portraitVersion,photoPending:pending?true:undefined};
+      return rows;
+    };
     if(pilot.enabled){pilot.setPortraits(patch);return;}
     cache.update(projectId,patch);
     // An already cached aggregate and an already cached exact view can coexist.

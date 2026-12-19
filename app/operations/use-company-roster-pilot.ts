@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { browserRosterStorage, fetchAuthorizedRoster, RosterDeviceError, rosterDeviceTrusted,
   setRosterDeviceTrusted, ROSTER_DEVICE_LOGOUT, ROSTER_DEVICE_INVALIDATED, ROSTER_DEVICE_PREFIX } from "@/lib/company-roster-device-cache";
 import type { LmsCompanyWorker } from "@/lib/lms-company-roster";
@@ -96,6 +96,13 @@ export function useCompanyRosterPilot(account:string|undefined,projectId:string,
     return ()=>controller.abort();
   },[account,enabled,paused,projectId,runKey,stopped]);
   const active=!paused&&!stopped&&view?.key===runKey?view:null;
+  const setPortraits=useCallback((patch:(rows:LmsCompanyWorker[])=>LmsCompanyWorker[])=>{
+    setView(current=>{
+      if(!current||current.key!==runKey||!current.rows)return current;
+      const rows=patch(current.rows);
+      return rows===current.rows?current:{...current,rows};
+    });
+  },[runKey]);
   return {
     enabled,trusted,rows:active?.rows??null,error:stopped?"กรุณาเข้าสู่ระบบใหม่":active?.error??"",
     setTrusted:(value:boolean)=>{
@@ -106,7 +113,6 @@ export function useCompanyRosterPilot(account:string|undefined,projectId:string,
       setAttempt(n=>n+1);
     },
     trustControl:!!active?.rows,
-    setPortraits:(patch:(rows:LmsCompanyWorker[])=>LmsCompanyWorker[])=>setView(current=>
-      current&&current.key===runKey&&current.rows?{...current,rows:patch(current.rows)}:current),
+    setPortraits,
   };
 }
