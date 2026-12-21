@@ -3,7 +3,9 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 
-type WorkerAction = { label: string; run: () => void; danger?: boolean };
+export type WorkerAction = { label: string; danger?: boolean } & (
+  { run: () => void; href?: never } | { href: string; newTab?: boolean; run?: never }
+);
 
 export default function WorkerActionMenu({ name, actions, dialogOpen }: { name: string; actions: WorkerAction[]; dialogOpen: boolean }) {
   const id = useId();
@@ -58,7 +60,7 @@ export default function WorkerActionMenu({ name, actions, dialogOpen }: { name: 
     }
 
     place();
-    const items = panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    const items = panel.querySelectorAll<HTMLElement>('[role="menuitem"]');
     items[initialItem.current === "last" ? items.length - 1 : 0]?.focus();
     document.addEventListener("pointerdown", dismissOutside, true);
     document.addEventListener("focusin", dismissOutside);
@@ -77,7 +79,7 @@ export default function WorkerActionMenu({ name, actions, dialogOpen }: { name: 
   }, [open]);
 
   function onMenuKey(event: KeyboardEvent<HTMLDivElement>) {
-    const items = [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
     if (event.key === "Escape" || event.key === "Tab") {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -89,7 +91,7 @@ export default function WorkerActionMenu({ name, actions, dialogOpen }: { name: 
     }
     if (!items.length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const current = items.indexOf(document.activeElement as HTMLElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
       : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
     items[next]?.focus();
@@ -106,7 +108,7 @@ export default function WorkerActionMenu({ name, actions, dialogOpen }: { name: 
         initialItem.current = event.key === "ArrowUp" ? "last" : "first";
         if (!open) setOpen(true);
         else {
-          const items = menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+          const items = menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
           if (items) items[initialItem.current === "last" ? items.length - 1 : 0]?.focus();
         }
       }}>
@@ -117,10 +119,15 @@ export default function WorkerActionMenu({ name, actions, dialogOpen }: { name: 
     {open && createPortal(
       <div ref={menu} id={id} role="menu" aria-label={`รายการจัดการ ${name}`} onKeyDown={onMenuKey}
         className="fixed z-50 w-56 overflow-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
-        {actions.map(action => <button key={action.label} type="button" role="menuitem" tabIndex={-1}
-          className={`block min-h-11 w-full rounded-lg px-3 py-2 text-left text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600 ${action.danger
-            ? "text-rose-800 hover:bg-rose-50 focus:bg-rose-50" : "text-slate-800 hover:bg-purple-50 focus:bg-purple-50"}`}
-          onClick={() => { openedDialog.current = true; close(true); action.run(); }}>{action.label}</button>)}
+        {actions.map(action => {
+          const className = `flex min-h-11 w-full items-center rounded-lg px-3 py-2 text-left text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600 ${action.danger
+            ? "text-rose-800 hover:bg-rose-50 focus:bg-rose-50" : "text-slate-800 hover:bg-purple-50 focus:bg-purple-50"}`;
+          if (action.href !== undefined) return <a key={action.label} href={action.href} role="menuitem" tabIndex={-1} className={className}
+            target={action.newTab ? "_blank" : undefined} rel={action.newTab ? "noopener noreferrer" : undefined}
+            onClick={() => close(true)}>{action.label}</a>;
+          return <button key={action.label} type="button" role="menuitem" tabIndex={-1} className={className}
+            onClick={() => { openedDialog.current = true; close(true); action.run(); }}>{action.label}</button>;
+        })}
       </div>, document.body)}
   </>;
 }

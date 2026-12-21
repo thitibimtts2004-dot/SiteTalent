@@ -6,9 +6,9 @@ import { SKILLS } from "@/lib/skills";
 import { skillStatusLabel } from "@/lib/skillStatus";
 import { workerCardSkills } from "@/lib/workforce/card-skills";
 import type { Worker } from "@/lib/workforce/types";
+import type { WorkerAction } from "./worker-action-menu";
 
 export const DEFAULT_WORKER_COMPANY="บริษัท ที.ที.เอส. เอ็นจิเนียริ่ง (2004) จำกัด";
-type Action = { label:string; run:()=>void; danger?:boolean };
 
 function PortraitIcon(){
   return <svg aria-hidden="true" viewBox="0 0 64 64" className="size-11" fill="none" stroke="currentColor" strokeWidth="2">
@@ -128,7 +128,7 @@ function Datum({label,children}:{label:string;children:ReactNode}){
 
 export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKER_COMPANY,onPortrait,actions,renderMenu,onRestore,busy=false,portraitSrc,skillsUnavailable=false,photoPending=false}:{
   worker:Worker;projectName:string;companyName?:string;onPortrait?:()=>void;portraitSrc?:string;skillsUnavailable?:boolean;photoPending?:boolean;
-  actions?:Action[];renderMenu?:(actions:Action[])=>ReactNode;onRestore?:()=>void;busy?:boolean;
+  actions?:WorkerAction[];renderMenu?:(actions:WorkerAction[])=>ReactNode;onRestore?:()=>void;busy?:boolean;
 }){
   const active=worker.status==="ACTIVE",pending=Boolean(worker.pendingTransferId);
   const status=!active?(skillsUnavailable?"ไม่ใช้งาน":"เก็บถาวร"):pending?"ระหว่างเคลื่อนย้าย":"ใช้งาน";

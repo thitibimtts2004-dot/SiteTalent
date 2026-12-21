@@ -4,11 +4,12 @@ import { createWorkforceReadCache } from "@/lib/workforce-read-cache";
 import type { LmsCompanyWorker } from "@/lib/lms-company-roster";
 
 import WorkerCard from "./worker-card";
+import WorkerActionMenu from "./worker-action-menu";
 import CompanyPhotoDialog, { companyPhotoImage } from "./company-photo-dialog";
 import { useCompanyRosterPilot } from "./use-company-roster-pilot";
 
-export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, cacheAccount, cache: suppliedCache }:{
-  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;cacheAccount?:string;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
+export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, transferProjects = {}, cacheAccount, cache: suppliedCache }:{
+  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;transferProjects?:Readonly<Record<string,string>>;cacheAccount?:string;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
 }) {
   const [localCache]=useState(()=>createWorkforceReadCache<LmsCompanyWorker[]>());
   const cache=suppliedCache??localCache;
@@ -87,6 +88,14 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
         projectName={names.get(w.projectId)??w.projectId} skillsUnavailable
         worker={{...w,kind:"COMPANY",contractor:"",status:w.active?"ACTIVE":"ARCHIVED",hasPortrait:!!w.portraitVersion,
           pendingTransferId:null,skills:{},revision:0,createdAt:"",updatedAt:""}}
+        renderMenu={actions=><WorkerActionMenu name={`${w.code} · ${w.name}`} dialogOpen={Boolean(opened)} actions={actions}/>}
+        actions={[
+          ...(photoTools?[{label:"จัดการรูปแรงงาน",run:()=>setOpened(w)}]:[]),
+          {label:"เปิดทะเบียนแรงงานใน LMS",href:intakeUrl,newTab:true},
+          ...(w.active&&Object.prototype.hasOwnProperty.call(transferProjects,w.projectId)?[
+            {label:"เปิดหน้าโอนย้ายใน SiteTalent",href:"/company-transfers?"+new URLSearchParams({project:transferProjects[w.projectId]})},
+          ]:[]),
+        ]}
         photoPending={w.photoPending} onPortrait={photoTools?()=>setOpened(w):undefined}
         portraitSrc={companyPhotoImage("cover",w,{v:w.portraitVersion??""})}/>)}</div>
     </>}
