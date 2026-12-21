@@ -35,7 +35,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Params
   const workspaceLogin=workspace&&requestedWorkspace;
   const opts=lms||workspaceLogin&&parallelLmsEnabled()?await readLmsOptions(!lms):null;
   const identifier = loginIdentifierField(lms||requestedWorkspace, opts?.emailEnabled === true);
-  const switchQuery=destination==="/assess"?"&next=%2Fassess":"";
+  const switchQuery=destination!=="/operations"?"&next="+encodeURIComponent(destination):"";
   const remembered = local&&jar.has(REMEMBERED_BROWSER_COOKIE);
   return (
     <main className="flex min-h-[100svh] w-full items-start justify-center bg-[#f2f0f8] px-3 pb-6 pt-10 sm:items-center sm:p-8 lg:px-12 lg:py-10">

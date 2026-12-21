@@ -25,3 +25,5 @@ function workloadToken(target: string) {
 }
 export const lmsWorkloadStatusToken=workloadToken(audience);
 export const lmsCompanyPhotosWorkloadToken=workloadToken(companyPhotosAudience);
+
+export const lmsCompanyTransfersWorkloadToken=workloadToken("https://lms-backend-515109143375.asia-southeast1.run.app/api/auth/sitetalent/company-transfers");

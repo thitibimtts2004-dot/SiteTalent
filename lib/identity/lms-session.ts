@@ -1,6 +1,6 @@
 import { bindLmsRosterWire, type RosterCursor } from "../company-roster-device-cache";
 import { parseLmsCompanyRoster } from "../lms-company-roster";
-import { lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken } from "./lms-workload-status";
+import { lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken, lmsCompanyTransfersWorkloadToken } from "./lms-workload-status";
 import { canonicalSiteTalentProjectId,linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -468,4 +468,37 @@ export async function grantLmsAccountProjects(token:string,uid:string,projectLoc
   const result=(await json(endpoint(access)+"/api/auth/sitetalent/project-grants",post({uid,projectLocationIds},initial.s.idToken),()=>
     new OpsError(400,"เพิ่มสิทธิ์ไม่ได้ กรุณาตรวจสอบรหัสบัญชีและโครงการใน LMS"))).data;
   if (result?.granted!==true) throw unavailable();
+}
+
+/** Keep the individual session and runtime proof on the server. */
+export async function requestLmsCompanyTransfer(token:string, body:Record<string,unknown>,store=opsStore()) {
+  const denied=()=>new OpsError(403,"ไม่มีสิทธิ์จัดการโอนแรงงานบริษัท");
+  if(!masterCatalogMode())throw denied();
+  const workspace=isWorkspaceToken(token), binding=parallelBinding();
+  if(workspace?!workspaceLoginEnabled()||!parallelLmsEnabled():!lmsMode())throw denied();
+  const valid=await load(token,store,Date.now());
+  if(!valid||(workspace?(!binding||valid.s.workspaceBinding!==binding):Boolean(valid.s.workspaceBinding)))throw denied();
+  const access=workspace?"workspace":"global";
+  const info=await scope(valid.s.idToken,access);
+  if(info.uid!==valid.s.uid||!["AM","MD","GOD"].includes(info.roleId))throw denied();
+  await scopedPrincipal(valid.s.idToken,info,info.projectLocationIds.map(lmsId=>({lmsId,siteTalentId:canonicalSiteTalentProjectId(lmsId)})));
+  const proof=await lmsCompanyTransfersWorkloadToken().catch(()=>{throw unavailable();});
+  // Check the session again immediately before forwarding an action.
+  const current=await load(token,store,Date.now());
+  if(!current||current.s.uid!==valid.s.uid||current.s.activityId!==valid.s.activityId||
+    current.s.idToken!==valid.s.idToken||current.s.workspaceBinding!==valid.s.workspaceBinding||
+    (workspace&&parallelBinding()!==binding))throw denied();
+  const init=post(body,valid.s.idToken);
+  const res=await fetch(endpoint(access)+"/api/auth/sitetalent/company-transfers",{
+    ...init,headers:{...(init.headers as Record<string,string>),"x-sitetalent-workload-identity":proof},
+    redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000)
+  }).catch(()=>{throw unavailable();});
+  if([401,403].includes(res.status))throw denied();
+  if(res.status===404)throw new OpsError(404,"ยังไม่เปิดระบบโอนแรงงานบริษัท");
+  if(res.status===409)throw new OpsError(409,"ทำรายการไม่ได้ รายชื่ออาจเปลี่ยนหรือมีรูปค้างตรวจ กรุณาโหลดใหม่");
+  if(res.status===400)throw new OpsError(400,"ข้อมูลใบโอนไม่ถูกต้อง");
+  if(!res.ok)throw unavailable();
+  const data=(await res.json().catch(()=>{throw unavailable();})).data;
+  if(!data||typeof data!=="object")throw unavailable();
+  return data;
 }

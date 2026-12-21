@@ -70,7 +70,7 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{action:
   const redirect=(path:string, key?:string, message?:string)=>{
     const url=new URL(path,expectedOrigin);
     if (key && message) url.searchParams.set(key,message);
-    if (action==="login" && path==="/login" && loginTarget==="/assess") url.searchParams.set("next",loginTarget);
+    if (action==="login" && path==="/login" && loginTarget!=="/operations") url.searchParams.set("next",loginTarget);
     if (workspaceLogin && path==="/login") url.searchParams.set("provider","lms");
     else if (legacyLogin && path==="/login") url.searchParams.set("provider","legacy");
     const response=NextResponse.redirect(url,303);

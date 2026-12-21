@@ -18,3 +18,9 @@ env:
     value: "true"
     availability:
       - RUNTIME
+
+  # Company transfers are scoped by the LMS backend; this does not enable durable cache.
+  - variable: SITETALENT_COMPANY_TRANSFERS_ENABLED
+    value: "true"
+    availability:
+      - RUNTIME
