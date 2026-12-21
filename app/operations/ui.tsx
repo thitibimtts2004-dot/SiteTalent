@@ -23,6 +23,7 @@ type Tab = WorkerKind | "TRANSFERS";
 type ImportMode = "WORKBOOK" | "LEGACY";
 type Preview = ImportPreview & { part?: number; parts?: number; total?: number; sourceVersion?: string };
 type Dialog = { mode: "ADD" | "EDIT" | "ARCHIVE" | "ARCHIVE_MANAGEMENT" | "TRANSFER" | "SKILL" | "HISTORY" | "ASSESS_TOOLS" | "QUEUE"; worker?: Worker };
+const NO_TRANSFER_PROJECTS:readonly {id:string;lmsId:string}[]=[];
 const ALL_PROJECTS = "*"; // Not a valid database project ID.
 type ReadValue=Worker[]|Transfer[]|AllProjectsPage<Worker|Transfer>;
 const workforceTabs: readonly WorkerKind[] = ["COMPANY", "CONTRACTOR"];
@@ -59,7 +60,7 @@ function required(form: HTMLFormElement) { return Object.fromEntries(new FormDat
 function Field({ label, children }: { label:string; children:ReactNode }) {
   return <label className="block text-sm font-medium text-slate-800">{label}{children}</label>;
 }
-export default function Operations({ projects, managed, defaultProjectId, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyRosterFromLms=false, companyCacheAccount, companyCacheProjects=[], companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; defaultProjectId?:string; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyRosterFromLms?:boolean; companyCacheAccount?:string; companyCacheProjects?:string[]; companyName?:string }) {
+export default function Operations({ projects, managed, defaultProjectId, allowAllProjects=false, assessmentTools, codeOnlyAssessment, companyIntakeUrl, companyRosterFromLms=false, companyTransferProjects=NO_TRANSFER_PROJECTS, companyCacheAccount, companyCacheProjects=[], companyName=DEFAULT_WORKER_COMPANY }: { projects:Project[]; managed:Array<Project & {hasLegacy:boolean}>; defaultProjectId?:string; allowAllProjects?:boolean; assessmentTools:boolean; codeOnlyAssessment:boolean; companyIntakeUrl?:string; companyRosterFromLms?:boolean; companyTransferProjects?:readonly {id:string;lmsId:string}[]; companyCacheAccount?:string; companyCacheProjects?:string[]; companyName?:string }) {
   const [projectId,setProjectId]=useState(defaultProjectId ?? managed[0]?.id ?? "");
   const [tab,setTab]=useState<Tab>("COMPANY");
   const [archived,setArchived]=useState(false);
@@ -68,6 +69,18 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
   const [readCache]=useState(() => createWorkforceReadCache<ReadValue>());
   const [companyCache]=useState(() => createWorkforceReadCache<LmsCompanyWorker[]>());
   const [companyRevision,setCompanyRevision]=useState(0);
+  useEffect(()=>{
+    if(!companyTransferProjects.length||typeof BroadcastChannel==="undefined")return;
+    const channel=new BroadcastChannel("sitetalent-company-transfer-v1");
+    channel.onmessage=({data})=>{
+      if(!data||data.kind!=="company-transfer-accepted"||typeof data.source!=="string"||typeof data.destination!=="string")return;
+      const affected=companyTransferProjects.filter(p=>p.lmsId===data.source||p.lmsId===data.destination).map(p=>p.id);
+      if(!affected.length)return;
+      companyCache.invalidate([...affected,ALL_PROJECTS]);
+      if(projectId===ALL_PROJECTS||affected.includes(projectId))setCompanyRevision(n=>n+1);
+    };
+    return ()=>channel.close();
+  },[companyCache,companyTransferProjects,projectId]);
   const [snapshot,setSnapshot]=useState<{action:string;value:ReadValue}|null>(null);
   const [pageTrail,setPageTrail]=useState<string[]>([""]);
   const [dialog,setDialog]=useState<Dialog|null>(null);

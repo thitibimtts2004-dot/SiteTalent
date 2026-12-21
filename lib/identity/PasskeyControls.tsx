@@ -15,7 +15,7 @@ async function post(action:string, value?:object|string) {
   return result;
 }
 
-export default function PasskeyControls({mode,remembered,destination="/operations"}:{mode:"login"|"account";remembered:boolean;destination?:"/operations"|"/assess"}) {
+export default function PasskeyControls({mode,remembered,destination="/operations"}:{mode:"login"|"account";remembered:boolean;destination?:"/operations"|"/assess"|"/company-transfers"}) {
   const [supported,setSupported]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
