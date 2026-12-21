@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import json
 import os
 import re
@@ -34,6 +34,7 @@ worker = {"id": "qa-P001", "projectId": site, "code": "SYN-P001", "name": names[
 test_photo = "never-store-this-photo-state"
 photo_only = os.environ.get("QA_COMPANY_PHOTO_ONLY")
 assert photo_only in (None, "off", "on")
+card_menu = os.environ.get("QA_COMPANY_CARD_MENU") == "1"
 next_mode = os.environ.get("QA_SITE_NEXT_MODE", "dev")
 assert next_mode in ("dev", "start")
 
@@ -75,8 +76,12 @@ class SyntheticLms(BaseHTTPRequestHandler):
             id=body.get("projectId")
             if id not in names or (id=="P001" and state["deny"]):
                 return reply(self,{},403)
-            return reply(self,{"data":{"workers":[{"id":"qa-"+id,"projectId":id,"code":"SYN-"+id,
-                "name":names[id],"position":"Synthetic","active":True}]}})
+            workers=[{"id":"qa-"+id,"projectId":id,"code":"SYN-"+id,
+                "name":names[id],"position":"Synthetic","active":True}]
+            if card_menu and id=="P001":
+                workers.append({"id":"qa-P001-neighbor","projectId":id,"code":"SYN-P001-NEXT",
+                    "name":"Synthetic second employee","position":"Synthetic","active":True})
+            return reply(self,{"data":{"workers":workers}})
         return reply(self,{},404)
     def log_message(self,*args):
         pass
@@ -97,6 +102,7 @@ with ExitStack() as cleanup:
         SITETALENT_LMS_ORIGIN=lms_base,SITETALENT_LMS_AUTH_EMULATOR_ORIGIN=lms_base,SITETALENT_LMS_FIREBASE_WEB_KEY="synthetic_key",
         SITETALENT_LMS_PROJECT_MAP=json.dumps([{"lmsId":"P001","siteTalentId":site},{"lmsId":"P002","siteTalentId":other}]),
         SITETALENT_AUTH_ORIGIN=base,NEXT_TELEMETRY_DISABLED="1")
+    if card_menu: env["SITETALENT_COMPANY_TRANSFERS_ENABLED"]="true"
     log=cleanup.enter_context(open(ROOT/"roster-pilot-browser.log","w"))
     proc=subprocess.Popen(["node","node_modules/next/dist/bin/next",next_mode,"--hostname","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
     def stop():
@@ -122,6 +128,58 @@ with ExitStack() as cleanup:
         page.set_default_timeout(15000)
         page.goto(base+"/operations",timeout=120000)
         expect(page.get_by_text(names["P001"],exact=True)).to_be_visible(timeout=120000)
+        if card_menu:
+            menu_trigger=page.get_by_role("button",name="จัดการแรงงาน SYN-P001 · "+names["P001"])
+            for width in (390,1280):
+                page.set_viewport_size({"width":width,"height":820})
+                menu_trigger.press("ArrowDown")
+                menu=page.get_by_role("menu")
+                expect(menu.get_by_role("menuitem",name="จัดการรูปแรงงาน")).to_be_focused()
+                roster=menu.get_by_role("menuitem",name="เปิดทะเบียนแรงงานใน LMS")
+                expect(roster).to_have_attribute("target","_blank")
+                expect(roster).to_have_attribute("rel","noopener noreferrer")
+                assert urlsplit(roster.get_attribute("href")).path.rstrip("/")=="/dc-management"
+                transfer=menu.get_by_role("menuitem",name="เปิดหน้าโอนย้ายใน SiteTalent")
+                expect(transfer).to_have_attribute("href","/company-transfers?project=P001")
+                expect(menu.get_by_role("menuitem",name="เก็บถาวร")).to_have_count(0)
+                menu.press("Escape")
+                expect(menu_trigger).to_be_focused()
+            photo_reads=[]
+            def card_details(route):
+                photo_reads.append(parse_qs(urlsplit(route.request.url).query).get("workerId"))
+                route.fulfill(json={"gallery":{"ids":[],"coverId":"","version":""},"pending":None})
+            context.route("**/api/assessment/company-details?*",card_details)
+            page.set_viewport_size({"width":390,"height":820})
+            neighbor=page.get_by_role("button",name="จัดการแรงงาน SYN-P001-NEXT · Synthetic second employee",exact=True)
+            expect(menu_trigger).to_be_visible()
+            neighbor.click()
+            page.get_by_role("menuitem",name="จัดการรูปแรงงาน").click()
+            dialog=page.get_by_role("dialog",name="จัดการรูปแรงงาน")
+            expect(dialog).to_be_visible()
+            expect(dialog.get_by_text("แนบรูปจากหน้าผู้ดูแล")).to_be_visible()
+            assert photo_reads==[["qa-P001-neighbor"]], photo_reads
+            dialog.get_by_role("button",name="ปิด",exact=True).click()
+            expect(neighbor).to_be_focused()
+            requests=[]
+            def transfer_fixture(route):
+                body=route.request.post_data_json
+                requests.append(body)
+                result={"managed":[{"id":p,"name":p} for p in names],
+                    "destinations":[{"id":p,"name":p} for p in names],
+                    "pilotProjects":["P001"]} if body["action"]=="scope" else (
+                    {"workers":[]} if body["action"]=="roster" else {"incoming":[],"outgoing":[]})
+                route.fulfill(json=result)
+            context.route("**/api/company-transfers",transfer_fixture)
+            menu_trigger.click()
+            page.get_by_role("menuitem",name="เปิดหน้าโอนย้ายใน SiteTalent").click()
+            expect(page).to_have_url(base+"/company-transfers?project=P001",timeout=120000)
+            page.wait_for_function("Array.from(document.querySelectorAll('select')).some(el=>el.value==='P001')")
+            expect(page.get_by_role("region",name="ใบโอนรอดำเนินการ")).to_be_visible()
+            assert {"action":"queue","projectId":"P001"} in requests
+            assert all(x["action"] in ("scope","roster","queue") for x in requests)
+            print("PASS: company card menu on mobile and desktop, keyboard and focus, second card photo dialog and focus return, LMS link, and project-only transfer launcher.")
+            browser.close()
+            raise SystemExit(0)
         if photo_only:
             asked=[]
             def details(route):

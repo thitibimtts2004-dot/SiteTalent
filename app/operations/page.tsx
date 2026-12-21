@@ -28,7 +28,7 @@ export default async function OperationsPage() {
     id, name, hasLegacy: Boolean(legacySiteName),
   }));
   const pilotProjects=actor.projectScope==="LMS_MAPPED"?rosterPilotProjects().filter(id=>managed.some(project=>project.id===id)):[];
-  const companyTransferProjects=process.env.SITETALENT_COMPANY_TRANSFERS_ENABLED==="true"
+  const companyTransferProjects=process.env.SITETALENT_COMPANY_TRANSFERS_ENABLED==="true"&&actor.projectScope==="LMS_MAPPED"
     ? localProjects.flatMap(p=>p.lmsSourceId&&managed.some(m=>m.id===p.id)?[{id:p.id,lmsId:p.lmsSourceId}]:[]) : [];
   return (
     <WorkspaceShell actor={actor} idle={idle}>

@@ -110,6 +110,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
   const [groupRevision,setGroupRevision]=useState(0);
   const category:WorkerKind=tab==="TRANSFERS"?"COMPANY":tab;
   const nativeCompanyIntake = category==="COMPANY" ? companyIntakeUrl : undefined;
+  const companyTransferSourceIds = useMemo(() => Object.fromEntries(companyTransferProjects.flatMap(p=>[[p.id,p.lmsId],[p.lmsId,p.lmsId]])),[companyTransferProjects]);
   const project=managed.find(p=>p.id===projectId);
   const allProjects=allowAllProjects&&projectId===ALL_PROJECTS;
   const name=(id:string)=>projects.find(p=>p.id===id)?.name ?? id;
@@ -403,7 +404,7 @@ export default function Operations({ projects, managed, defaultProjectId, allowA
         </div>
         {workforceTabs.map(kind=><div key={kind} role="tabpanel" id={panelId(kind)} aria-labelledby={tabId(kind)}
           hidden={tab!==kind} tabIndex={0} className="space-y-4 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-600">
-        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster cacheAccount={companyCacheProjects.includes(projectId)?companyCacheAccount:undefined} companyName={companyName} photoTools={assessmentTools} key={projectId} projectId={projectId} revision={companyRevision} cache={companyCache} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
+        {tab===kind&&(useLmsCompanyRoster?<CompanyLmsRoster cacheAccount={companyCacheProjects.includes(projectId)?companyCacheAccount:undefined} companyName={companyName} photoTools={assessmentTools} transferProjects={companyTransferSourceIds} key={projectId} projectId={projectId} revision={companyRevision} cache={companyCache} projects={projects} intakeUrl={companyIntakeUrl??"https://labor-management-system-33b06.web.app/dc-management"}/>:<>
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">ทะเบียน{kindName[category]}</h2>
           <div className="mt-3 grid gap-2 sm:flex sm:flex-wrap">
