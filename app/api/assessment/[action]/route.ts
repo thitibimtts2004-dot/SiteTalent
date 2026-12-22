@@ -1,14 +1,19 @@
+import { companyInboxStaffInput, companyInboxSubmitInput, type CompanyInboxCandidate } from "@/lib/assessment/company-inbox-contract";
+import { companyAssessmentRouting } from "@/lib/assessment/company-routing";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { requestLmsCompanyPhotos } from "@/lib/identity/lms-session";
+import { requestLmsCompanyAssessment, requestLmsCompanyPhotos, reviewLmsCompanyAssessmentInbox, submitLmsCompanyAssessmentInbox } from "@/lib/identity/lms-session";
 import { currentActor, SESSION_COOKIE } from "@/lib/identity/session";
 import type { WorkerKind } from "@/lib/workforce/types";
-import { OpsError, assertProjectAccess } from "@/lib/ops-contract";
+import { OpsError, assertProjectAccess, type OpsProject } from "@/lib/ops-contract";
 import { opsStore } from "@/lib/ops-db";
 import { assertLocalRosterIntake } from "@/lib/workforce/company-native-lms";
 import { createWorker } from "@/lib/workforce/service";
-import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
+import { assessmentEnabled, codeOnlyAssessmentEnabled, companyAssessmentEnabled, companyAssessmentInboxEnabled } from "@/lib/assessment/availability";
 import { MAX_PORTRAIT_UPLOAD, MAX_PORTRAIT_BATCH_BYTES, MAX_PROPOSAL_PHOTOS, type AssessCredential, type ProposalType } from "@/lib/assessment/contracts";
+import { companyAssessmentInput, type CompanyAssessmentSearch } from "@/lib/assessment/company-contract";
+import { workerCompanyName } from "@/lib/assessment/photo-stage";
+import type { ManagedWorkerChoice } from "@/lib/assessment/contracts";
 import { sanitizePortrait } from "@/lib/assessment/portrait";
 import { createAssessmentRequestBudget } from "@/lib/assessment/request-budget";
 import {
@@ -175,17 +180,76 @@ export async function POST(req: Request,ctx: Ctx) {
   try {
     origin(req);
     const {action}=await ctx.params;
+    if(action==="company-inbox-submit") {
+      if(!companyAssessmentInboxEnabled())throw new OpsError(404,"ยังไม่เปิดรับข้อเสนอแรงงานบริษัทโดยไม่เข้าสู่ระบบ");
+      budget(req);
+      const input=companyInboxSubmitInput(await json(req));
+      return out(await submitLmsCompanyAssessmentInbox(input),202);
+    }
+    if(action==="company-inbox-review") {
+      if(!companyAssessmentInboxEnabled())throw new OpsError(404,"ยังไม่เปิดตรวจข้อเสนอแรงงานบริษัท");
+      const token=await companyToken();
+      budget(req,true);
+      const input=companyInboxStaffInput(await json(req));
+      const reply=await reviewLmsCompanyAssessmentInbox(token,input);
+      if(input.action==="candidate") {
+        const {worker}=reply.data as {worker?:CompanyInboxCandidate|null};
+        return out({worker:worker?.projectId===reply.lmsProjectId?{...worker,projectId:input.projectId}:null});
+      }
+      return out(reply.data);
+    }
+    if (action==="company-skill") {
+      if(!companyAssessmentEnabled())throw new OpsError(404,"ยังไม่เปิดประเมินแรงงานบริษัทจาก LMS");
+      const token=await companyToken();
+      budget(req,true);
+      const input=companyAssessmentInput(await json(req));
+      if(input.action==="search")throw new OpsError(400,"กรุณาใช้หน้าค้นหาแรงงาน");
+      const result=await requestLmsCompanyAssessment(token,input);
+      if(input.action==="queue") {
+        const queue=result.data as CompanyAssessmentSearch;
+        if(!Array.isArray(queue.workers)||queue.workers.length>60)throw new OpsError(503,"คิวประเมินแรงงานบริษัทไม่พร้อม");
+        return out({...queue,workers:queue.workers.filter(w=>w.projectId===result.lmsProjectId).map(w=>({...w,projectId:input.projectId}))});
+      }
+      return out(result.data);
+    }
     if (action.startsWith("company-")) return await companyWrite(action,req);
     if (action==="preview") {
       budget(req);
-      return out(await previewGuest(credential(await json(req))));
+      const ref=credential(await json(req));
+      return out(await previewGuest(ref));
     }
     if (action==="search-workers") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
       const actor=await admin(true);
       budget(req,true);
       const b=await json(req);
-      return out(await searchManagedWorkers(actor,{projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),exactEmployer:b.exactEmployer===true,kind:b.kind===undefined?undefined:kind(b.kind)}));
+      const input={projectId:str(b.projectId,128),query:str(b.query??"",72),employer:str(b.employer??"",140),exactEmployer:b.exactEmployer===true,kind:b.kind===undefined?undefined:kind(b.kind)};
+      if(!companyAssessmentEnabled()||input.kind==="CONTRACTOR")return out(await searchManagedWorkers(actor,input));
+      assertProjectAccess(actor,input.projectId);
+      const project=await opsStore().get<OpsProject & {lmsSourceId?:string}>("projects",input.projectId);
+      const routing=project?companyAssessmentRouting(project):"UNAVAILABLE";
+      if(routing==="LEGACY")return out(await searchManagedWorkers(actor,input));
+      if(routing==="UNAVAILABLE") {
+        if(input.kind==="COMPANY")throw new OpsError(503,"โครงการนี้ยังเปิดทะเบียนแรงงานบริษัทจาก LMS ไม่ได้");
+        return out({...await searchManagedWorkers(actor,{...input,kind:"CONTRACTOR"}),companyUnavailable:true});
+      }
+      const companyName=workerCompanyName({kind:"COMPANY",contractor:""})??"แรงงานบริษัท";
+      const fold=(s:string)=>s.normalize("NFKC").trim().toLocaleLowerCase("th");
+      const filter=fold(input.employer);
+      const matchesEmployer=!filter||(input.exactEmployer?fold(companyName)===filter:fold(companyName).includes(filter));
+      const company=matchesEmployer?await requestLmsCompanyAssessment(await companyToken(),companyAssessmentInput({action:"search",projectId:input.projectId,query:input.query})):null;
+      const canonical=company?.data as CompanyAssessmentSearch|undefined;
+      if(canonical&&(!Array.isArray(canonical.workers)||canonical.workers.length>30)) throw new OpsError(503,"รายชื่อแรงงานบริษัทไม่พร้อม");
+      const workers:ManagedWorkerChoice[]=(canonical?.workers??[]).filter(w=>w.projectId===company?.lmsProjectId).map(w=>({
+        kind:"COMPANY",source:"LMS_COMPANY",workerId:w.workerId,projectId:input.projectId,projectName:company?.projectName??"",
+        workerCode:w.code,workerName:w.name,companyName,hasPortrait:false,position:w.position,
+      }));
+      const existing=input.kind==="COMPANY"?{workers:[],employers:[],truncated:false}:
+        await searchManagedWorkers(actor,{...input,kind:"CONTRACTOR"});
+      const ordered=[...workers,...existing.workers].sort((a,b)=>Number(fold(b.workerCode)===fold(input.query))-Number(fold(a.workerCode)===fold(input.query))||
+        a.workerName.localeCompare(b.workerName,"th")||a.workerCode.localeCompare(b.workerCode));
+      return out({workers:ordered.slice(0,30),employers:[...new Set([companyName,...existing.employers])].sort((a,b)=>a.localeCompare(b,"th")),
+        truncated:Boolean(canonical?.truncated||existing.truncated||ordered.length>30)});
     }
     if (action==="pick-by-code" || action==="submit-by-code") {
       if (!codeOnlyAssessmentEnabled()) return out({error:"ยังไม่เปิดช่องทางนี้"},404);
@@ -201,7 +265,12 @@ export async function POST(req: Request,ctx: Ctx) {
       if (selected && !actor) throw new OpsError(401,"กรุณาเข้าสู่ระบบก่อน");
       const target=selected ? {kind:kind(f.get("targetKind")),workerId:str(f.get("targetId"),128),projectId:str(f.get("targetProjectId"),128)} : undefined;
       if (target && actor) assertProjectAccess(actor,target.projectId);
-      const result=await submitByCode(code,{proposerEmployeeCode,skills:parsedScores(f),note:f.get("note"),photos:await cleanBatch(f)},actor,undefined,target,f.has("subjectKind") ? kind(f.get("subjectKind")) : undefined);
+      const subjectKind=f.has("subjectKind") ? kind(f.get("subjectKind")) : undefined;
+      if(target?.kind==="COMPANY"&&companyAssessmentEnabled()) {
+        const project=await opsStore().get<OpsProject & {lmsSourceId?:string}>("projects",target.projectId);
+        if(project&&companyAssessmentRouting(project)!=="LEGACY")throw new OpsError(400,"กรุณาเลือกแรงงานบริษัทผ่านหน้าค้นหาอีกครั้ง");
+      }
+      const result=await submitByCode(code,{proposerEmployeeCode,skills:parsedScores(f),note:f.get("note"),photos:await cleanBatch(f)},actor,undefined,target,subjectKind);
       return out(result,202);
     }
     if (action==="submit") {

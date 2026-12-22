@@ -1,3 +1,4 @@
+import { companyAssessmentRouting } from "./company-routing";
 import { assessmentProjectActive } from "../identity/lms-session";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { OpsError, assertProjectAccess, canAccessProject, type OpsActor, type OpsProject } from "../ops-contract";
@@ -63,7 +64,7 @@ async function guest(db: OpsReader, input: AssessCredential) {
   const w = await db.get<Worker>(workforceBucket(kind), id);
   if (!w || !current(w) || w.projectId !== grant.projectId || generation(w) !== grant.generation) throw hidden();
   const project = await db.get<OpsProject & {lmsSourceId?:string}>("projects",w.projectId);
-  if (!project||!await assessmentProjectActive(project)) throw hidden();
+  if (!project||(w.kind==="COMPANY"&&companyAssessmentRouting(project)!=="LEGACY")||!await assessmentProjectActive(project)) throw hidden();
   return { w, grant, grantId, project };
 }
 export async function issueAccess(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"workerId">, db = opsStore()) {
@@ -71,6 +72,8 @@ export async function issueAccess(actor: OpsActor, ref: Pick<WorkerRef,"kind"|"w
   return db.run(async tx => {
     const w = await managed(tx, actor, ref);
     if (!current(w) || !await activeProject(tx,w.projectId)) throw stale();
+    const project=await tx.get<OpsProject & {lmsSourceId?:string}>("projects",w.projectId);
+    if(w.kind==="COMPANY"&&project&&companyAssessmentRouting(project)!=="LEGACY")throw new OpsError(409,"ใช้ทะเบียนแรงงานบริษัทจาก LMS");
     const expires = Date.now() + EXPIRY_MS;
     tx.set(GRANTS,personKey(w),{ digest: sha(accessCode), expires, projectId: w.projectId, generation: generation(w), consumed: false } satisfies Access);
     return { accessCode, expires: new Date(expires).toISOString() };
@@ -140,8 +143,8 @@ export async function previewManagedCode(actor: OpsActor, code: string, db = ops
   return db.run(async tx=>{
     const matches=(await codeMatches(tx,code)).filter(w=>canAccessProject(actor,w.projectId));
     if (matches.length!==1) return null;
-    const w=matches[0], project=await tx.get<OpsProject>("projects",w.projectId);
-    return project?.active ? workerChoice(w,project) : null;
+    const w=matches[0], project=await tx.get<OpsProject & {lmsSourceId?:string}>("projects",w.projectId);
+    return project?.active&&(w.kind!=="COMPANY"||companyAssessmentRouting(project)==="LEGACY") ? workerChoice(w,project) : null;
   });
 }
 /** Filter the whole authorized active-project slice, never the public intake.
@@ -189,7 +192,8 @@ export async function submitByCode(code: string, change: Change, actor: OpsActor
       (!target||(target.kind===w.kind&&target.workerId===w.id&&target.projectId===w.projectId)));
     if (eligible.length!==1) return;
     const w=eligible[0];
-    if (!await activeProject(tx,w.projectId)) return;
+    const project=await tx.get<OpsProject & {lmsSourceId?:string}>("projects",w.projectId);
+    if (!project||(w.kind==="COMPANY"&&companyAssessmentRouting(project)!=="LEGACY")||!await assessmentProjectActive(project)) return;
     const {score,picture}=makeProposals(w,prepared,{proposerEmployeeCode,...(actor?{submittingActorId:actor.id}:{})});
     const day=iso().slice(0,10);
     const quota = await tx.get<{day:string; count:number}>(INTAKE_QUOTA,personKey(w));
@@ -260,6 +264,8 @@ export async function decideProposal(actor: OpsActor, input: {
     if (accept) {
       if (!w || !sameAssignment || !current(w) || !await activeProject(tx,w.projectId)) throw stale();
       if (p.type === "SKILLS") {
+        const project=await tx.get<OpsProject & {lmsSourceId?:string}>("projects",w.projectId);
+        if(w.kind==="COMPANY"&&project&&companyAssessmentRouting(project)!=="LEGACY")throw new OpsError(409,"คะแนนนี้อยู่ในทะเบียนเดิม กรุณาประเมินจากทะเบียน LMS");
         const values = input.skills === undefined ? p.skills! : scorePatch(input.skills);
         const ids = Object.keys(p.beforeSkills ?? {});
         if (!Object.keys(values).length || Object.keys(values).some(id=>!ids.includes(id))) throw new OpsError(400,"แก้ได้เฉพาะทักษะที่เสนอ");

@@ -1,6 +1,10 @@
+import type { CompanyInboxStaffAction, CompanyInboxSubmit } from "../assessment/company-inbox-contract";
+import { companyAssessmentRouting, linkedCompanyAssessmentProject } from "../assessment/company-routing";
+import { companyAssessmentEnabled, companyAssessmentInboxEnabled } from "../assessment/availability";
+import type { CompanyAssessmentAction } from "../assessment/company-contract";
 import { bindLmsRosterWire, type RosterCursor } from "../company-roster-device-cache";
 import { parseLmsCompanyRoster } from "../lms-company-roster";
-import { lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken, lmsCompanyTransfersWorkloadToken } from "./lms-workload-status";
+import { lmsCompanyAssessmentInboxWorkloadToken, lmsCompanyAssessmentsWorkloadToken, lmsWorkloadStatusToken, lmsCompanyPhotosWorkloadToken, lmsCompanyTransfersWorkloadToken } from "./lms-workload-status";
 import { canonicalSiteTalentProjectId,linkCanonicalCatalog,projectRoutingMirrors } from "./lms-master-catalog";
 import { defaultAssignedSite,lmsDepartmentReadEnabled } from "./lms-department";
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -501,4 +505,95 @@ export async function requestLmsCompanyTransfer(token:string, body:Record<string
   const data=(await res.json().catch(()=>{throw unavailable();})).data;
   if(!data||typeof data!=="object")throw unavailable();
   return data;
+}
+
+/** Canonical identity comes from the same LMS mirror as company photos. No local workforce fallback. */
+export async function requestLmsCompanyAssessment(token:string,body:CompanyAssessmentAction,store=opsStore()) {
+  const denied=()=>new OpsError(403,"ไม่มีสิทธิ์ประเมินแรงงานบริษัทในโครงการนี้");
+  if(!masterCatalogMode()||!companyAssessmentEnabled())throw new OpsError(404,"ยังไม่เปิดประเมินแรงงานบริษัทจาก LMS");
+  const {projectId}=body;
+  if(!boundedId.test(projectId)||("workerId" in body&&!boundedId.test(body.workerId)))throw new OpsError(400,"รหัสโครงการหรือรหัสแรงงานไม่ถูกต้อง");
+  const workspace=isWorkspaceToken(token),binding=parallelBinding();
+  const valid=await load(token,store,Date.now());
+  if(!valid||(workspace?(!binding||valid.s.workspaceBinding!==binding):Boolean(valid.s.workspaceBinding)))throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const session=await getLmsSession(token,store);
+  if(!session)throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  if(session.actor.projectScope!=="LMS_MAPPED"||!session.actor.projectIds.includes(projectId)||
+    (session.actor.role==="ASSESSOR"&&(body.action==="decide"||body.action==="queue")))throw denied();
+  const mirror=await store.get<OpsProject & {lmsSourceId?:string;name:string}>("projects",projectId);
+  const lmsProjectId=mirror&&linkedCompanyAssessmentProject(mirror);
+  if(!mirror||!lmsProjectId)throw denied();
+  if((body.action==="propose"||body.action==="search")&&companyAssessmentRouting(mirror)!=="CANONICAL")throw denied();
+  const proof=await lmsCompanyAssessmentsWorkloadToken().catch(()=>{throw unavailable();});
+  const current=await load(token,store,Date.now());
+  const sameSession=(entry:typeof current)=>entry&&entry.s.uid===valid.s.uid&&entry.s.activityId===valid.s.activityId&&
+    entry.s.idToken===valid.s.idToken&&entry.s.workspaceBinding===valid.s.workspaceBinding&&(!workspace||parallelBinding()===binding);
+  if(!sameSession(current))throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const init=post({...body,projectId:lmsProjectId},valid.s.idToken);
+  const res=await fetch(endpoint(workspace?"workspace":"global")+"/api/auth/sitetalent/company-assessments",{
+    ...init,headers:{...(init.headers as Record<string,string>),"x-sitetalent-workload-identity":proof},
+    redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000),
+  }).catch(()=>{throw unavailable();});
+  if(!sameSession(await load(token,store,Date.now())))throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const payload=await res.json().catch(()=>null);
+  if(!res.ok) {
+    if(res.status>=500)throw unavailable();
+    const upstreamError=typeof payload?.error==="string"?payload.error:payload?.message;
+    throw new OpsError(res.status,typeof upstreamError==="string"&&upstreamError.length<=240?upstreamError:
+      res.status===409?"สถานะเปลี่ยนแล้ว กรุณากลับไปตรวจรายการเดิมก่อนลองใหม่":
+      res.status===404?"ไม่พบแรงงาน หรือยังไม่เปิดประเมินแรงงานบริษัทจาก LMS":
+      res.status===403?"ไม่มีสิทธิ์ประเมินแรงงานบริษัทในโครงการนี้":"ประเมินแรงงานบริษัทไม่ได้");
+  }
+  if(!payload?.data||typeof payload.data!=="object"||Array.isArray(payload.data))throw unavailable();
+  return {data:payload.data as unknown,projectName:mirror.name,lmsProjectId};
+}
+
+/** Public blind submission. The LMS workload receives no browser credential and
+ * no company worker lookup or identifying response is ever sent to the browser. */
+export async function submitLmsCompanyAssessmentInbox(body:CompanyInboxSubmit) {
+  if(!masterCatalogMode()||!companyAssessmentInboxEnabled())throw new OpsError(404,"ยังไม่เปิดรับข้อเสนอแรงงานบริษัทโดยไม่เข้าสู่ระบบ");
+  const proof=await lmsCompanyAssessmentInboxWorkloadToken().catch(()=>{throw unavailable();});
+  const response=await fetch(endpoint(lmsMode()?"global":"workspace")+"/api/auth/sitetalent/company-assessment-inbox",{
+    ...post(body),headers:{"Content-Type":"application/json","x-sitetalent-workload-identity":proof},
+    redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000),
+  }).catch(()=>{throw unavailable();});
+  const bodyResult=await response.json().catch(()=>null);
+  // Do not surface an upstream field or status that could indicate worker/project existence.
+  if(!response.ok||bodyResult?.data?.received!==true)throw new OpsError(503,"ยังส่งข้อเสนอไม่ได้ กรุณาลองใหม่");
+  return {received:true as const};
+}
+
+/** Company inbox triage always requires a mapped LMS reviewer's project authorization. */
+export async function reviewLmsCompanyAssessmentInbox(token:string,body:CompanyInboxStaffAction,store=opsStore()) {
+  const denied=()=>new OpsError(403,"ไม่มีสิทธิ์ตรวจข้อเสนอแรงงานบริษัทในโครงการนี้");
+  if(!masterCatalogMode()||!companyAssessmentInboxEnabled())throw new OpsError(404,"ยังไม่เปิดตรวจข้อเสนอแรงงานบริษัท");
+  const workspace=isWorkspaceToken(token),binding=parallelBinding();
+  const valid=await load(token,store,Date.now());
+  if(!valid||(workspace?(!binding||valid.s.workspaceBinding!==binding):Boolean(valid.s.workspaceBinding)))throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const session=await getLmsSession(token,store);
+  if(!session)throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  if(session.actor.role==="ASSESSOR"||session.actor.projectScope!=="LMS_MAPPED"||!session.actor.projectIds.includes(body.projectId))throw denied();
+  const mirror=await store.get<OpsProject & {lmsSourceId?:string}>("projects",body.projectId);
+  const lmsProjectId=mirror&&linkedCompanyAssessmentProject(mirror);
+  if(!mirror||!lmsProjectId||companyAssessmentRouting(mirror)!=="CANONICAL")throw denied();
+  const proof=await lmsCompanyAssessmentInboxWorkloadToken().catch(()=>{throw unavailable();});
+  const sameSession=(entry:typeof valid|null)=>entry&&entry.s.uid===valid.s.uid&&entry.s.activityId===valid.s.activityId&&
+    entry.s.idToken===valid.s.idToken&&entry.s.workspaceBinding===valid.s.workspaceBinding&&(!workspace||parallelBinding()===binding);
+  if(!sameSession(await load(token,store,Date.now())))throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const init=post({...body,projectId:lmsProjectId},valid.s.idToken);
+  const response=await fetch(endpoint(workspace?"workspace":"global")+"/api/auth/sitetalent/company-assessment-inbox",{
+    ...init,headers:{...(init.headers as Record<string,string>),"x-sitetalent-workload-identity":proof},
+    redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000),
+  }).catch(()=>{throw unavailable();});
+  if(!sameSession(await load(token,store,Date.now())))throw new OpsError(401,"กรุณาเข้าสู่ระบบใหม่");
+  const data=await response.json().catch(()=>null);
+  if(response.status===403)throw denied();
+  if(response.status>=500)throw unavailable();
+  if(!response.ok) {
+    const message=typeof data?.error==="string"?data.error:data?.message;
+    throw new OpsError(response.status,typeof message==="string"&&message.length<=240?message:
+      response.status===409?"รายการหรือทะเบียนเปลี่ยนแล้ว กรุณาเปิดคิวใหม่":"ตรวจข้อเสนอไม่ได้");
+  }
+  if(!data?.data||typeof data.data!=="object"||Array.isArray(data.data))throw unavailable();
+  return {data:data.data as unknown,lmsProjectId};
 }

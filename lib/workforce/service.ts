@@ -1,3 +1,4 @@
+import { companyAssessmentRouting } from "../assessment/company-routing";
 import { assertLocalRosterIntake } from "./company-native-lms";
 import { createHash, randomUUID } from "node:crypto";
 import { OpsError, assertProjectAccess, canAccessProject, hasUnrestrictedProjectAccess, type OpsActor, type OpsProject } from "../ops-contract";
@@ -453,7 +454,8 @@ export async function saveAssessment(actor: OpsActor, req: WorkerRef & { skills:
   return db.run(async (tx) => {
     const old = await readWorker(tx, actor, req);
     assertCurrent(old, req.expectedRevision);
-    await findProject(tx, old.projectId, true);
+    const project=await findProject(tx, old.projectId, true);
+    if(old.kind==="COMPANY"&&companyAssessmentRouting(project)!=="LEGACY")fail(409,"กรุณาประเมินทักษะจากทะเบียนแรงงานบริษัทใน LMS");
     const at = now(), skills = { ...old.skills, ...Object.fromEntries(entries) } as Skills;
     const w = next(old, { skills, assessedAt: at, assessedBy: actor.id }, at);
     tx.set(bucket(w.kind), w.id, w);

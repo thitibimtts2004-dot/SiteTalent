@@ -126,8 +126,8 @@ function Datum({label,children}:{label:string;children:ReactNode}){
   return <div className="min-w-0"><dt className={tag}>{label}</dt><dd className="break-words text-sm text-slate-900">{children}</dd></div>;
 }
 
-export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKER_COMPANY,onPortrait,actions,renderMenu,onRestore,busy=false,portraitSrc,skillsUnavailable=false,photoPending=false}:{
-  worker:Worker;projectName:string;companyName?:string;onPortrait?:()=>void;portraitSrc?:string;skillsUnavailable?:boolean;photoPending?:boolean;
+export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKER_COMPANY,onPortrait,actions,renderMenu,onRestore,busy=false,portraitSrc,skillsUnavailable=false,skillsHint,photoPending=false}:{
+  worker:Worker;projectName:string;companyName?:string;onPortrait?:()=>void;portraitSrc?:string;skillsUnavailable?:boolean;skillsHint?:string;photoPending?:boolean;
   actions?:WorkerAction[];renderMenu?:(actions:WorkerAction[])=>ReactNode;onRestore?:()=>void;busy?:boolean;
 }){
   const active=worker.status==="ACTIVE",pending=Boolean(worker.pendingTransferId);
@@ -154,7 +154,7 @@ export default function WorkerCard({worker,projectName,companyName=DEFAULT_WORKE
       </div>
     </div>
     <footer className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-violet-100 bg-white px-3 py-2 sm:px-4">
-      {skillsUnavailable?<span className="text-xs text-slate-600">ยังไม่เชื่อมข้อมูลทักษะ</span>:<SkillsSummary worker={worker}/>}
+      {skillsUnavailable?<span className="text-xs text-slate-600">{skillsHint??"ยังไม่เชื่อมข้อมูลทักษะ"}</span>:<SkillsSummary worker={worker}/>}
       {photoPending&&onPortrait&&<button type="button" onClick={onPortrait} className="min-h-11 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">รูปใหม่รอตรวจ</button>}
       {actions&&renderMenu&&renderMenu(actions)}
       {onRestore&&<button type="button" disabled={busy} onClick={onRestore}
