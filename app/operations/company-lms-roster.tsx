@@ -5,11 +5,14 @@ import type { LmsCompanyWorker } from "@/lib/lms-company-roster";
 
 import WorkerCard from "./worker-card";
 import WorkerActionMenu from "./worker-action-menu";
+import CompanySkillInbox from "./company-skill-inbox";
+import CompanySkillQueue from "./company-skill-queue";
+import CompanySkillDialog from "./company-skill-dialog";
 import CompanyPhotoDialog, { companyPhotoImage } from "./company-photo-dialog";
 import { useCompanyRosterPilot } from "./use-company-roster-pilot";
 
-export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, transferProjects = {}, cacheAccount, cache: suppliedCache }:{
-  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;transferProjects?:Readonly<Record<string,string>>;cacheAccount?:string;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
+export default function CompanyLmsRoster({ projectId, revision, projects, intakeUrl, companyName, photoTools, skillTools=false, inboxTools=false, skillWriteProjects=[], skillReadProjects=[], transferProjects = {}, cacheAccount, cache: suppliedCache }:{
+  projectId:string;revision:number;projects:readonly {id:string;name:string}[];intakeUrl:string;companyName:string;photoTools:boolean;skillTools?:boolean;inboxTools?:boolean;skillWriteProjects?:readonly string[];skillReadProjects?:readonly string[];transferProjects?:Readonly<Record<string,string>>;cacheAccount?:string;cache?:ReturnType<typeof createWorkforceReadCache<LmsCompanyWorker[]>>;
 }) {
   const [localCache]=useState(()=>createWorkforceReadCache<LmsCompanyWorker[]>());
   const cache=suppliedCache??localCache;
@@ -21,6 +24,9 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
   const [search,setSearch]=useState("");
   const [inactive,setInactive]=useState(false);
   const [opened,setOpened]=useState<LmsCompanyWorker|null>(null);
+  const [skill,setSkill]=useState<{worker:Pick<LmsCompanyWorker,"id"|"projectId"|"name"|"code"|"active">;mode:"assessment"|"history";fromQueue?:boolean}|null>(null);
+  const [queue,setQueue]=useState(false);
+  const [inbox,setInbox]=useState(false);
   const openedId=opened?.id;
   const updateVersion=useCallback((portraitVersion:string,pending:boolean)=>{
     const patch=(current:LmsCompanyWorker[])=>{
@@ -54,13 +60,13 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
       if(!res.ok||!Array.isArray(data))throw Error(data?.error || "อ่านทะเบียนจาก LMS ไม่ได้");
       return data as LmsCompanyWorker[];
     }).then(value=>{if(mounted)setRows(value);}).catch(e=>{
-      if(mounted&&e?.name!=="AbortError"){setRows(null);setOpened(null);setError(e instanceof Error?e.message:"อ่านทะเบียนจาก LMS ไม่ได้");}
+      if(mounted&&e?.name!=="AbortError"){setRows(null);setOpened(null);setSkill(null);setQueue(false);setInbox(false);setError(e instanceof Error?e.message:"อ่านทะเบียนจาก LMS ไม่ได้");}
     });
     return ()=>{mounted=false;};
   },[cache,projectId,revision,pilot.enabled]);
-  useEffect(()=>{if(pilot.enabled&&pilot.rows===null)setOpened(null);},[pilot.enabled,pilot.rows]);
+  useEffect(()=>{if(pilot.enabled&&pilot.rows===null){setOpened(null);setSkill(null);setQueue(false);setInbox(false);}},[pilot.enabled,pilot.rows]);
   useEffect(()=>{
-    const discard=()=>{cache.clear();setRows(null);setOpened(null);};
+    const discard=()=>{cache.clear();setRows(null);setOpened(null);setSkill(null);setQueue(false);setInbox(false);};
     window.addEventListener("pagehide",discard);
     return ()=>window.removeEventListener("pagehide",discard);
   },[cache]);
@@ -71,7 +77,11 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
   return <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-lg font-semibold">ทะเบียนแรงงานบริษัท</h2><p className="text-sm text-slate-600">ข้อมูลจากทะเบียนแรงงานรายวันของ LMS โดยตรง</p></div>
-      <a className="rounded-lg border px-3 py-2 text-sm font-semibold" href={intakeUrl} target="_blank" rel="noopener noreferrer">จัดการรายชื่อใน LMS</a>
+      <div className="flex flex-wrap gap-2">
+        {inboxTools&&skillWriteProjects.includes(projectId)&&<button type="button" onClick={()=>setInbox(true)} className="min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold">ข้อเสนอจากผู้ไม่เข้าสู่ระบบ</button>}
+        {skillTools&&skillWriteProjects.includes(projectId)&&<button type="button" onClick={()=>setQueue(true)} className="min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold">ตรวจผลประเมินรออนุมัติ</button>}
+        <a className="inline-flex min-h-11 items-center rounded-lg border px-3 py-2 text-sm font-semibold" href={intakeUrl} target="_blank" rel="noopener noreferrer">จัดการรายชื่อใน LMS</a>
+      </div>
     </div>
     <div className="flex flex-wrap items-end gap-3">
       <label className="grid flex-1 gap-1 text-sm font-medium">ค้นหาในทะเบียน<input className="min-h-11 rounded-lg border border-slate-300 px-3" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ชื่อ รหัส ตำแหน่ง หรือโครงการ"/></label>
@@ -86,10 +96,13 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
       <p role="status" className="text-sm text-slate-700">{visible.length? "แสดง "+visible.length.toLocaleString("th-TH")+" รายชื่อ" : "ไม่พบรายชื่อตามโครงการหรือตัวกรองที่เลือก"}</p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{visible.map(w=><WorkerCard key={w.id} companyName={companyName}
         projectName={names.get(w.projectId)??w.projectId} skillsUnavailable
+        skillsHint={skillTools&&w.active&&skillReadProjects.includes(w.projectId)?"ดูผลประเมินจากเมนู":undefined}
         worker={{...w,kind:"COMPANY",contractor:"",status:w.active?"ACTIVE":"ARCHIVED",hasPortrait:!!w.portraitVersion,
           pendingTransferId:null,skills:{},revision:0,createdAt:"",updatedAt:""}}
-        renderMenu={actions=><WorkerActionMenu name={`${w.code} · ${w.name}`} dialogOpen={Boolean(opened)} actions={actions}/>}
+        renderMenu={actions=><WorkerActionMenu name={`${w.code} · ${w.name}`} dialogOpen={Boolean(opened||skill)} actions={actions}/>}
         actions={[
+          ...(skillTools&&w.active&&skillReadProjects.includes(w.projectId)?[{label:skillWriteProjects.includes(w.projectId)?"ดูและประเมินทักษะ":"ดูผลประเมินทักษะ",run:()=>setSkill({worker:w,mode:"assessment"})}]:[]),
+          ...(skillTools&&w.active&&skillReadProjects.includes(w.projectId)?[{label:"ประวัติ",run:()=>setSkill({worker:w,mode:"history"})}]:[]),
           ...(photoTools?[{label:"จัดการรูปแรงงาน",run:()=>setOpened(w)}]:[]),
           {label:"เปิดทะเบียนแรงงานใน LMS",href:intakeUrl,newTab:true},
           ...(w.active&&Object.prototype.hasOwnProperty.call(transferProjects,w.projectId)?[
@@ -99,6 +112,13 @@ export default function CompanyLmsRoster({ projectId, revision, projects, intake
         photoPending={w.photoPending} onPortrait={photoTools?()=>setOpened(w):undefined}
         portraitSrc={companyPhotoImage("cover",w,{v:w.portraitVersion??""})}/>)}</div>
     </>}
+    {inbox&&<CompanySkillInbox projectId={projectId} close={()=>setInbox(false)}/>}
+    {queue&&<CompanySkillQueue projectId={projectId} close={()=>setQueue(false)} open={w=>{
+      setQueue(false);setSkill({worker:{id:w.workerId,projectId:w.projectId,name:w.name,code:w.code,active:true},mode:"assessment",fromQueue:true});
+    }}/>}
+    {skill&&(skill.fromQueue||rows?.some(w=>w.id===skill.worker.id&&w.projectId===skill.worker.projectId))&&<CompanySkillDialog worker={skill.worker} mode={skill.mode} close={()=>{
+      if(skill.fromQueue)setQueue(true);setSkill(null);
+    }}/>}
     {opened&&(!pilot.enabled||pilot.rows?.some(w=>w.id===opened.id))&&<CompanyPhotoDialog worker={opened} companyName={companyName} close={()=>setOpened(null)} updated={updateVersion}/>}
   </section>;
 }

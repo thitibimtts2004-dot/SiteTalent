@@ -1,12 +1,13 @@
 import { lmsMasterCatalogEnabled } from "@/lib/identity/lms-workspace";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { companyAssessmentRouting, linkedCompanyAssessmentProject } from "@/lib/assessment/company-routing";
 import { currentSession } from "@/lib/identity/session";
 import WorkspaceShell from "@/components/WorkspaceShell";
 import { canAccessProject, type OpsProject } from "@/lib/ops-contract";
 import { overlayProjectLabels } from "@/lib/identity/lms-project-catalog";
 import { opsStore } from "@/lib/ops-db";
-import { assessmentEnabled, codeOnlyAssessmentEnabled } from "@/lib/assessment/availability";
+import { assessmentEnabled, codeOnlyAssessmentEnabled, companyAssessmentEnabled, companyAssessmentInboxEnabled } from "@/lib/assessment/availability";
 import { companyLmsHandoff } from "@/lib/workforce/company-native-lms";
 import { workerCompanyName } from "@/lib/assessment/photo-stage";
 import Operations from "./ui";
@@ -27,6 +28,10 @@ export default async function OperationsPage() {
   const managed = active.filter((p) => canAccessProject(actor,p.id)&&(!session.projectDisplays||actor.projectIds.includes(p.id))).map(({ id, name, legacySiteName }) => ({
     id, name, hasLegacy: Boolean(legacySiteName),
   }));
+  const companySkillProjects=companyAssessmentEnabled()&&actor.projectScope==="LMS_MAPPED"
+    ? localProjects.filter(p=>managed.some(m=>m.id===p.id)) : [];
+  const companySkillWriteProjects=companySkillProjects.filter(p=>companyAssessmentRouting(p)==="CANONICAL").map(p=>p.id);
+  const companySkillReadProjects=companySkillProjects.filter(p=>Boolean(linkedCompanyAssessmentProject(p))).map(p=>p.id);
   const pilotProjects=actor.projectScope==="LMS_MAPPED"?rosterPilotProjects().filter(id=>managed.some(project=>project.id===id)):[];
   const companyTransferProjects=process.env.SITETALENT_COMPANY_TRANSFERS_ENABLED==="true"&&actor.projectScope==="LMS_MAPPED"
     ? localProjects.flatMap(p=>p.lmsSourceId&&managed.some(m=>m.id===p.id)?[{id:p.id,lmsId:p.lmsSourceId}]:[]) : [];
@@ -44,7 +49,7 @@ export default async function OperationsPage() {
         {assessmentEnabled()&&<Link href="/assess" prefetch={false}
           className="inline-flex min-h-11 items-center rounded-xl border border-violet-200 bg-white px-4 py-2 text-sm font-semibold text-violet-800 hover:bg-violet-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-700">เสนอประเมินทักษะแรงงาน</Link>}
       </header>
-      <Operations key={JSON.stringify([actor.id, actor.role, session.defaultProjectId, managed.map(p=>p.id).sort()])} projects={options} managed={managed} defaultProjectId={session.defaultProjectId} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyRosterFromLms={lmsMasterCatalogEnabled()} companyTransferProjects={companyTransferProjects} companyCacheAccount={pilotProjects.length?actor.id:undefined} companyCacheProjects={pilotProjects} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
+      <Operations key={JSON.stringify([actor.id, actor.role, session.defaultProjectId, managed.map(p=>p.id).sort()])} projects={options} managed={managed} defaultProjectId={session.defaultProjectId} allowAllProjects={actor.role==="ORG_ADMIN"} assessmentTools={assessmentEnabled()} codeOnlyAssessment={codeOnlyAssessmentEnabled()} companyIntakeUrl={companyLmsHandoff("COMPANY")} companyRosterFromLms={lmsMasterCatalogEnabled()} companySkillTools={companyAssessmentEnabled()&&actor.projectScope==="LMS_MAPPED"} companyInboxTools={companyAssessmentInboxEnabled()&&actor.projectScope==="LMS_MAPPED"} companySkillWriteProjects={companySkillWriteProjects} companySkillReadProjects={companySkillReadProjects} companyTransferProjects={companyTransferProjects} companyCacheAccount={pilotProjects.length?actor.id:undefined} companyCacheProjects={pilotProjects} companyName={workerCompanyName({kind:"COMPANY",contractor:""})??undefined} />
     </div>
     </WorkspaceShell>
   );

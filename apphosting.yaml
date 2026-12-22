@@ -24,3 +24,24 @@ env:
     value: "true"
     availability:
       - RUNTIME
+
+  # Enable only after the paired LMS assessment and transfer guards are verified.
+  - variable: SITETALENT_COMPANY_ASSESSMENT_ENABLED
+    value: "true"
+    availability:
+      - RUNTIME
+  - variable: SITETALENT_COMPANY_ASSESSMENT_PROJECTS
+    value: "P003"
+    availability:
+      - RUNTIME
+  # All current active canonical LMS links, subject to paired LMS scope and each user's access.
+  # Proposal intake without sign-in must be resolved before activating the all-project release.
+  - variable: SITETALENT_COMPANY_ASSESSMENT_SCOPE
+    value: "ALL_ACTIVE"
+    availability:
+      - RUNTIME
+  # Separate privacy-sensitive blind company intake; never enable from the all-project scope alone.
+  - variable: SITETALENT_COMPANY_ASSESSMENT_INBOX_ENABLED
+    value: "true"
+    availability:
+      - RUNTIME

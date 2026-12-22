@@ -164,6 +164,7 @@ export default function SearchWorkers({projects,close,select,initialQuery="",def
     {busy&&<p role="status" className="mt-3 text-sm">กำลังโหลดรายชื่อ…</p>}
     {error&&<p role="alert" className="mt-3 text-sm text-rose-800">{error}</p>}
     {result&&<div className="mt-4 space-y-2">
+      {result.companyUnavailable&&<p role="status" className="text-sm text-amber-800">โครงการนี้ยังเปิดทะเบียนแรงงานบริษัทจาก LMS ไม่ได้ เลยแสดงเฉพาะผู้รับเหมา</p>}
       <p role="status" className="text-sm text-slate-600">{!result.workers.length?"ไม่พบแรงงานจากเงื่อนไขนี้":
         result.truncated?`แสดง ${result.workers.length} รายการแรก ลองกรองประเภท บริษัท หรือชื่อให้แคบลง`:`พบ ${result.workers.length} รายการ`}</p>
       <div className="grid gap-3 sm:grid-cols-2">
